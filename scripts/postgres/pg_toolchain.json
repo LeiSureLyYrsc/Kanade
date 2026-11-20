@@ -1,0 +1,134 @@
+{
+  "schema": 1,
+  "purpose": "Pinned, portable PostgreSQL for disposable Kanade verification. No installer, no Windows service, no source build, no admin/elevation.",
+  "selected": {
+    "id": "theseus-pg-17.12.0-win64-msvc",
+    "vendor_project": "https://github.com/theseus-rs/postgresql-binaries",
+    "release_tag": "17.12.0",
+    "release_published_utc": "2026-11-12T19:43:32Z",
+    "asset_name": "postgresql-17.12.0-x86_64-pc-windows-msvc.zip",
+    "asset_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/17.12.0/postgresql-17.12.0-x86_64-pc-windows-msvc.zip",
+    "asset_size": 49403508,
+    "asset_sha256": "e45909100dd4d7309981054d5625e70612150999d106741d1c01a5443be918bf",
+    "asset_sha256_sidecar_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/17.12.0/postgresql-17.12.0-x86_64-pc-windows-msvc.zip.sha256",
+    "asset_sha256_sidecar_sha256": "bd9bd9ed1cba37d1c1ff70382f8a6ff4640b8b67b38bd76014af8cea7292277d",
+    "github_release_asset_digest": "sha256:e45909100dd4d7309981054d5625e70612150999d106741d1c01a5443be918bf",
+    "archive_root": "postgresql-17.12.0-x86_64-pc-windows-msvc",
+    "archive_entries": 3021,
+    "archive_uncompressed_bytes": 127399061,
+    "postgres_version": "17.12",
+    "build": {
+      "source_url": "https://git.postgresql.org/git/postgresql.git",
+      "source_tag": "REL_17_12",
+      "source_commit": "702b3dc86d35bcc08c8e23cffa3c4d9fe9d32c85",
+      "source_git_archive_sha256": "96a573a94666ea2fadb01cf15275b5c392795c2f5731273b3de0acea674865e1",
+      "source_patches": [],
+      "resolved_from_build_manifest_json": true,
+      "signature_verified_by_vendor": false,
+      "build_system": "msvc",
+      "pe_machine": "0x8664",
+      "runtime_deps": [
+        "Windows system DLLs",
+        "Microsoft Visual C++ runtime (vcruntime140 family, present as 14.42.34438.0 on this host)"
+      ],
+      "bundled_in_bin": [
+        "icuuc79.dll", "icuin79.dll", "icudt79.dll", "icuio79.dll", "icutu79.dll",
+        "libssl-3-x64.dll", "libcrypto-3-x64.dll", "libxml2.dll", "libxslt.dll",
+        "lz4.dll", "zstd.dll", "z.dll", "iconv-2.dll", "charset-1.dll"
+      ],
+      "known_extras": "bin/ also ships an embedded CPython 3.15 (python.exe, python3.dll, python315.dll, bin/DLLs/*). Never invoked by this harness."
+    },
+    "layout": {
+      "prefix": ".",
+      "bindir": "bin",
+      "sharedir": "share",
+      "libdir": "lib",
+      "notes": "Mesh/meson-style layout: share/postgres.bki, share/postgresql.conf.sample, share/timezone/ (619 entries), share/extension/. Portable: no registry, no service, no fixed data dir."
+    },
+    "core_sha256": {
+      "bin/postgres.exe": { "size": 8823296, "sha256": "6e8f45e44efe30daed2694290f9e1b4d147d531ea10ea001c1142cc1b0da6374" },
+      "bin/initdb.exe": { "size": 165376, "sha256": "8644b93fc60cd456013d429ec310339c06b2d44f90ced4f467372c12e96d2a69" },
+      "bin/pg_ctl.exe": { "size": 105984, "sha256": "c9b934c10e12715edffaabe513afc42f84bea177c9b3120e9a3376955d73dc8d" },
+      "bin/psql.exe": { "size": 519168, "sha256": "a7a37e54e137165a6c4efde958033de45e57e1be2bd9c7d17517bbeed8d2f513" },
+      "bin/pg_isready.exe": { "size": 64512, "sha256": "550a9d69228a0b01c6e2e68439cc0892a4bfc96d2e2cd92cb9790cea27cfdc4d" },
+      "bin/createdb.exe": { "size": 95232, "sha256": "6d599491464816194034c4cbd4948d5236562d9bb1839a2cfdd947f89857d1be" },
+      "bin/dropdb.exe": { "size": 91648, "sha256": "5f54c930bf5d75fd8b70cb63d6ce9c7851ce060c6a13ceb4977c1fd296cdf7d9" },
+      "bin/libpq.dll": { "size": 309760, "sha256": "32acbc95f2015b7b7c05d09c75f7f1f0c9ea9a8c84df3aa688c98a866708e2ca" },
+      "bin/libssl-3-x64.dll": { "size": 866816, "sha256": "520804d455480b526ba95ca92725fe6d4e2221bac3b5e6b5a5e4d9c0c8529015" },
+      "bin/libcrypto-3-x64.dll": { "size": 5270016, "sha256": "d02619c2ca8d49b14b3daac1aaf25ccee9d53f05c4fdc3c153ee0dd6e70a63da" },
+      "bin/icuuc79.dll": { "size": 1876480, "sha256": "43e6b06d63c32168a450e14bb1604dfc62f6da6966e80acb1a63652d5289a754" },
+      "share/postgres.bki": { "size": 953550, "sha256": "cca00d600b22f06bf190b8b7e060da4937bde84c909904b9a8c38206203117eb" },
+      "share/postgresql.conf.sample": { "size": 30950, "sha256": "db8270fcb2b945840a08c96781576ec13b0b0e5976f047aea92128ea8aadb9f7" },
+      "COPYRIGHT": { "size": 1198, "sha256": "3d6af92ff8a4c2cdf69afb1cf44edea727922f5cd0cf8b5f72b11cdecac8fdfd" },
+      "LICENSE": { "size": 912, "sha256": "d837d09d4b5bcca815e0878cd5d05d0968c054c90a441f533b18a88a3affce2c" },
+      "build-manifest.json": { "size": 31031, "sha256": "d9d4286bc0533934aa63db164de34437c0bb7052c6a6ac727706e709e5226bb6" }
+    },
+    "integrity_evidence": [
+      "GitHub release asset API digest matches the file actually downloaded",
+      "vendor .sha256 sidecar independently matches the same digest",
+      "archive contains build-manifest.json naming the exact PostgreSQL tag/commit and empty source_patches",
+      "all core PE files are machine 0x8664 and import only system DLLs, VCRUNTIME140, CRT api-set stubs and bundled bin/*.dll",
+      "core member sha256 values were computed locally from the verified archive and pinned above"
+    ],
+    "integrity_gaps": [
+      "vendor reports signature_verified=false (no Authenticode/GPG attestation published for this asset)",
+      "no detached GPG signature; trust rests on TLS to github.com plus pins in this file"
+    ]
+  },
+  "candidates_evaluated": {
+    "zonky-embedded-postgres-17.6.0": {
+      "kind": "maven jar wrapping postgres-windows-x86_64.txz",
+      "url": "https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-windows-amd64/17.6.0/embedded-postgres-binaries-windows-amd64-17.6.0.jar",
+      "size": 23239913,
+      "sha256": "c91d39b6db91cf8811e3b20d941e74a0396e277360873821daab47cdb4c1282c",
+      "sha256_sidecar_url": "https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-windows-amd64/17.6.0/embedded-postgres-binaries-windows-amd64-17.6.0.jar.sha256",
+      "maven_central_pgp_asc": "published (.asc present); requires a verifier we do not ship yet",
+      "postgres_version": "17.6",
+      "inner_archive": "postgres-windows-x86_64.txz (23232432 bytes, 1552 entries)",
+      "includes": ["bin/initdb.exe", "bin/postgres.exe", "bin/pg_ctl.exe", "share/timezone", "share/extension"],
+      "lacks": ["bin/psql.exe", "build manifest with source commit"],
+      "license_of_build_scripts": "Apache-2.0",
+      "verdict": "viable fallback; needs a pg client path other than psql; larger trust gap (no per-asset provenance doc)"
+    },
+    "pgserver-0.1.4-cp312-win_amd64": {
+      "kind": "python wheel with embedded postgres 16.2 (mingw x86_64-pc-mingw64)",
+      "url": "https://files.pythonhosted.org/packages/85/80/f6304274c1740c283bc7317ababceb3c23c8275ce4995f7379e17b49bc6d/pgserver-0.1.4-cp312-cp312-win_amd64.whl",
+      "size": 12797714,
+      "sha256": "406e9355334e40754160a33d93f18a848720a38cd0b68da50be2ea272c89ed2d",
+      "verdict_rejected": "runtime imports platformdirs and writes its lock/state to user_runtime_path (C:\\Users\\...\\AppData\\Local), which violates the D-drive-only rule. Also ships no share/timezone data and no provenance attestation.",
+      "postgres_version": "16.2"
+    },
+    "enterprisedb-official-zip": {
+      "kind": "official EDB binary archive referenced from postgresql.org",
+      "probe_urls": [
+        "https://get.enterprisedb.com/postgresql/postgresql-17.12-1-windows-x64-binaries.zip",
+        "https://get.enterprisedb.com/postgresql/postgresql-18.7-1-windows-x64-binaries.zip"
+      ],
+      "verdict_rejected": "EDB publishes no checksum for these archives ('checksum unavailable' on the download page; .sha256/.sha1/.md5/.asc all 403). Sizes are 300-390 MB. Without a published digest the pin would be first-fetch TOFU, so it is not used."
+    }
+  },
+  "policy": {
+    "drive_whitelist": ["D:"],
+    "artifact_root": "D:\\Github\\RemoteAPP\\.cache\\pg",
+    "downloads_dir": "D:\\Github\\RemoteAPP\\.cache\\pg\\downloads",
+    "tools_dir": "D:\\Github\\RemoteAPP\\.cache\\pg\\tools",
+    "execution": {
+      "decision": "VM path (2026-11-20). PostgreSQL execution belongs to the D-backed VM gate.",
+      "this_host": "prepare/verify only: no lifecycle runner, no token or ACL code, no PostgreSQL process ever started",
+      "do_not": [
+        "alter WRITE_RESTRICTED or any system ACL",
+        "add an approval-file gate in place of a real sandbox proof",
+        "run PostgreSQL, pytest or any mutating target from this host"
+      ]
+    },
+    "forbidden": [
+      "installers or MSI",
+      "Windows services / sc create",
+      "source builds",
+      "elevation or admin token",
+      "listening on anything except 127.0.0.1",
+      "persistent PGDATA outside a throwaway run directory",
+      "any path resolving outside D:"
+    ]
+  }
+}
