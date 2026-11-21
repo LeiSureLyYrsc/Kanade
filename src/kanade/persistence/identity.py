@@ -697,6 +697,10 @@ THROTTLE_POLICIES: dict[str, tuple[int, int, int]] = {
     "enrollment_issue_ip": (120, 3600, 600),
     "refresh_issue": (120, 3600, 300),
     "refresh_issue_ip": (240, 3600, 300),
+    # Either participant may refresh a 600s credential. Bound both a noisy
+    # session and the deployment's total issuance load independently.
+    "ice_issue": (10, 60, 60),
+    "ice_issue_service": (120, 60, 60),
 }
 
 

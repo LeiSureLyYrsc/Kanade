@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Kanade · ICE 管理</title>
+<link rel="stylesheet" href="/web/admin.css">
+<script src="/web/admin.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">跳到主要内容</a>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">奏</span>
+      <div class="brand-text">
+        <h1>Kanade <span class="brand-dim">ICE 管理</span></h1>
+        <p class="brand-sub">STUN / TURN 服务配置 · 仅配置面，不代替设备领证</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="who" class="who" role="status"></span>
+      <button id="logout" type="button" class="btn btn-ghost">退出登录</button>
+    </div>
+  </div>
+</header>
+
+<main id="main" class="layout">
+
+  <div id="banner" class="banner" role="alert" hidden></div>
+
+  <!-- ===================== 服务策略 ===================== -->
+  <section class="card" aria-labelledby="svc-h">
+    <div class="card-head">
+      <h2 id="svc-h">服务策略</h2>
+      <span id="svc-status" class="badge badge-muted">载入中…</span>
+    </div>
+
+    <form id="svc-form" class="form-grid" autocomplete="off">
+      <div class="field">
+        <label for="svc-provider">默认提供者</label>
+        <select id="svc-provider" name="provider">
+          <option value="cloudflare">Cloudflare Realtime TURN</option>
+          <option value="coturn">自有 coturn（HMAC 签名）</option>
+        </select>
+        <p class="hint">决定由谁签发 Relay 凭证；升级部署不会因切换版本而改动此项。</p>
+      </div>
+
+      <div class="field">
+        <span class="label" id="svc-toggles-label">独立开关</span>
+        <div class="checks" role="group" aria-labelledby="svc-toggles-label">
+          <label class="check">
+            <input type="checkbox" id="svc-stun" name="stun_enabled">
+            <span>启用 STUN <em>（独立设置，不受 Relay 开关影响）</em></span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="svc-relay" name="relay_enabled">
+            <span><strong>允许此服务使用 TURN Relay</strong></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="svc-ref">Cloudflare 凭证引用名</label>
+        <input type="text" id="svc-ref" name="credential_ref" maxlength="48"
+               placeholder="例如 TURN_KEY_MAIN" spellcheck="false">
+        <p class="hint">只填服务端密钥库中的<em>引用名</em>（1–48 位大写字母、数字、下划线），不是 key ID 或 bearer；浏览器没有粘贴明文的位置。</p>
+      </div>
+
+      <div class="field">
+        <label for="svc-keyver">引用版本（轮换用）</label>
+        <input type="number" id="svc-keyver" name="key_version" min="1" max="1000000" step="1">
+        <p class="hint">换钥时递增版本。开启 Relay 要求该「引用名 + 版本」已部署到服务端密钥库，否则会保存失败；在途签发检测到修订号变化会丢弃结果。</p>
+      </div>
+
+      <div class="form-foot">
+        <span id="svc-revision" class="muted"></span>
+        <button type="submit" class="btn btn-primary">保存策略</button>
+      </div>
+    </form>
+
+    <dl class="facts">
+      <div><dt>最近签发状态</dt><dd id="svc-last-issue">—</dd></div>
+      <div><dt>最近签发时间</dt><dd id="svc-last-issue-at">—</dd></div>
+      <div><dt>STUN 回退地址</dt><dd id="svc-stun-fallback">—</dd></div>
+      <div><dt>Relay</dt><dd id="svc-relay-state">—</dd></div>
+    </dl>
+  </section>
+
+  <!-- ===================== 节点列表 ===================== -->
+  <section class="card" aria-labelledby="nodes-h">
+    <div class="card-head">
+      <h2 id="nodes-h">STUN / TURN 节点</h2>
+      <button id="node-new" type="button" class="btn btn-secondary">新增节点</button>
+    </div>
+
+    <div id="nodes-empty" class="empty" hidden>
+      <p>还没有配置任何节点。</p>
+      <p class="muted">新装默认只下发 STUN；如需自建 coturn 或其他同类服务器，点「新增节点」。删除最后一个有效 STUN 前，请先提供替代地址。</p>
+    </div>
+
+    <div id="nodes-table-wrap" class="table-wrap" hidden>
+      <table id="nodes-table">
+        <caption class="visually-hidden">已配置的 ICE 节点</caption>
+        <thead>
+          <tr>
+            <th scope="col">类型</th>
+            <th scope="col">URL</th>
+            <th scope="col">区域</th>
+            <th scope="col">优先级</th>
+            <th scope="col">启用</th>
+            <th scope="col">密钥引用</th>
+            <th scope="col">操作</th>
+          </tr>
+        </thead>
+        <tbody id="nodes-body"></tbody>
+      </table>
+    </div>
+
+    <!-- 新增 / 编辑共用一个表单 -->
+    <form id="node-form" class="node-form" hidden autocomplete="off">
+      <fieldset>
+        <legend id="node-form-legend">新增节点</legend>
+        <input type="hidden" id="node-id">
+
+        <div class="field">
+          <label for="node-kind">类型</label>
+          <select id="node-kind">
+            <option value="stun">STUN</option>
+            <option value="turn">TURN（coturn，HMAC）</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="node-urls">URL 列表（每行一个）</label>
+          <textarea id="node-urls" rows="3" maxlength="2048" spellcheck="false"
+                    placeholder="stun:stun.example.com:3478"></textarea>
+          <p class="hint">按行填写，每行一个。STUN 行只允许 <code>stun:</code>/<code>stuns:</code>，TURN 行只允许 <code>turn:</code>/<code>turns:</code>，防止夹带绕过 Relay 开关。</p>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="node-region">区域</label>
+            <input type="text" id="node-region" maxlength="32" placeholder="例如 cn-east">
+          </div>
+          <div class="field">
+            <label for="node-priority">优先级</label>
+            <input type="number" id="node-priority" min="0" max="10000" step="1" value="100">
+          </div>
+        </div>
+
+        <div class="field">
+          <span class="label" id="node-enabled-label">状态</span>
+          <label class="check">
+            <input type="checkbox" id="node-enabled" checked>
+            <span>启用该节点</span>
+          </label>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="node-realm">Realm</label>
+            <input type="text" id="node-realm" maxlength="64" placeholder="example.com">
+          </div>
+          <div class="field">
+            <label for="node-secretref">密钥引用名</label>
+            <input type="text" id="node-secretref" maxlength="48" spellcheck="false"
+                   placeholder="环境变量 KANADE_TURN_SECRET_ 后缀">
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="node-keyver">密钥版本</label>
+          <input type="number" id="node-keyver" min="1" max="1000000" step="1">
+        </div>
+
+        <div class="form-foot">
+          <button type="button" id="node-cancel" class="btn btn-ghost">取消</button>
+          <button type="submit" class="btn btn-primary">保存节点</button>
+        </div>
+      </fieldset>
+    </form>
+  </section>
+
+  <!-- ===================== 帮助 ===================== -->
+  <section class="card help" aria-labelledby="help-h">
+    <h2 id="help-h">说明与限制</h2>
+
+    <h3>入口分工</h3>
+    <ul>
+      <li>管理员来这里（Kanade 自己的 <code>/</code>）配置 STUN / TURN。</li>
+      <li>主机用户去 Kanade 伴随程序处理云端配对申请；伴随程序只做登录和批准配对，不管 ICE。</li>
+      <li>首次原生 PIN 仍在 Foundation 面板输入；Foundation 的 <code>stun_servers</code> 只用于它自己的 NAT 探测，不会配置 Kanade。</li>
+    </ul>
+
+    <h3>Relay 与费用</h3>
+    <ul>
+      <li>关闭 Relay 是<strong>立即停发新的 TURN 凭证</strong>，不是即时收回：已发出且仍在有效期内的凭证可继续用到过期，界面不会显示「现有中继已断开」。</li>
+      <li>Cloudflare Realtime TURN 按中继出站流量计费，约 <strong>US$0.05/GB</strong>；关停新签发不是账单硬封顶，上线前请确认账户条款、费用负责人和告警阈值。</li>
+      <li>只填一个 STUN 地址不等于 TURN 已配置；Cloudflare token 不能当作 coturn 的 HMAC 密钥。</li>
+    </ul>
+
+    <h3>数据面限制</h3>
+    <ul>
+      <li>TURN 凭证 TTL 固定 600 秒；续租 Kanade 授权不会自动重新签发，到期前需由设备重新领证。</li>
+      <li>换凭证后能否沿用旧 allocation 还是必须 ICE restart，需独立数据面实测，不承诺无缝切换。</li>
+      <li>「最近签发成功」只表示发证成功，<strong>不代表公网串流可用</strong>；本页不调用发证接口，打开页面不会触发签发。</li>
+    </ul>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <p>Kanade 控制面 · 会话发证仍由已认证设备走 <code>/v1/sessions</code>，管理员不能代设备领证。</p>
+</footer>
+</body>
+</html>

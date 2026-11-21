@@ -42,6 +42,8 @@ if ($LASTEXITCODE) { throw '迁移失败' }
 
 服务默认只监听 `127.0.0.1:8000`，交互文档为 `/docs`，机器可读合同为 `/openapi.json`。跨机器使用时需要由受控 HTTPS/WSS 入口提供服务。没有公开注册接口。首次开发数据库如需 ICE 配置管理员，用预置账号命令的 `--role admin`；此角色没有额外的设备连接权。
 
+管理员通过 **Kanade 的 HTTPS 首页 `/`** 配置 STUN/TURN。新安装默认选择 Cloudflare、启用 STUN、关闭 Relay。参见[配置、密钥轮换与升级回退](docs/ice-admin.md)和[设备发证合同](docs/ice-compatibility.md)。
+
 ### 两种添加
 
 1. 打开独立的 [主机伴随界面](docs/companion.md)，用预置账号登录。界面登记主机安装密钥、领取显示码、发送心跳，并可设置独立的添加密码。设备码只作定位符。

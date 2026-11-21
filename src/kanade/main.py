@@ -2,12 +2,15 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from kanade.api import auth, events, pairing, sessions
+from kanade.api import (
+    admin_web_auth, auth, events, ice_admin, ice_credentials, ice_pages, pairing, sessions,
+)
 
 
 app = FastAPI(title="Kanade control plane", version="0.1.0")
-for module in (auth, pairing, sessions, events):
+for module in (auth, pairing, sessions, events, admin_web_auth, ice_admin, ice_credentials):
     app.include_router(module.router, prefix="/v1")
+app.include_router(ice_pages.router)
 
 
 @app.exception_handler(RequestValidationError)

@@ -6,6 +6,11 @@ Scope of this module (sessions / leases / tickets / TURN-signing lane)
 * ``session_tickets``     -- short lived, single use, role bound tickets.
 * ``ice_servers``         -- STUN/TURN node catalogue used only to *sign*
   credentials with a coturn ``use-auth-secret`` shared secret.
+* ``ice_services``        -- service-level ICE policy (default provider,
+  independent STUN / Relay settings, Cloudflare ``credential_ref`` name,
+  key/revision counters, read-only last-issue state).
+* ``admin_web_sessions``  -- short-lived same-origin admin web sessions for the
+  configuration surface only (SHA-256 digest only; never a device identity).
 
 There is **no ICE transport here**: no sockets, no candidate gathering, no
 allocation, no media, no data plane.  This module never sees a packet.
@@ -66,6 +71,7 @@ ticket is useless after a revoke, a rekey, a session close or a lapsed lease.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
 import time
 import uuid
@@ -74,6 +80,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     ForeignKey,
     Integer,
     String,
@@ -86,15 +93,27 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from kanade.persistence.db import Base
 from kanade.persistence.identity import Installation, User
 from kanade.persistence.pairing import Grant, Host, OutboxEvent
+from kanade.settings import settings
 
 __all__ = [
     "ControlPlaneError",
     "SessionError",
     "ConnectionSession",
     "SessionTicket",
+    "IceService",
     "IceServer",
+    "AdminWebSession",
     "now_seconds",
     "new_id",
+    "ICE_SERVICE_DEFAULT_ID",
+    "ICE_PROVIDER_COTURN",
+    "ICE_PROVIDER_CLOUDFLARE",
+    "ICE_PROVIDERS",
+    "ICE_ISSUE_STATUS_NEVER_ISSUED",
+    "ICE_ISSUE_STATUS_SUCCESS",
+    "ICE_ISSUE_STATUS_FAILURE",
+    "DEFAULT_STUN_FALLBACK_URL",
+    "ADMIN_WEB_SESSION_TTL_SECONDS",
     "SESSION_STATE_OFFERED",
     "SESSION_STATE_ACTIVE",
     "SESSION_STATE_CLOSED",
@@ -136,6 +155,9 @@ __all__ = [
     "terminate_session",
     "revoke_session_tickets",
     "hash_ticket_token",
+    "hash_admin_web_token",
+    "derive_admin_csrf_token",
+    "issue_admin_web_session",
     "connection_state_for_installation",
     "session_snapshot",
     "registered_tables",
@@ -180,6 +202,32 @@ REASON_GRANT_REVOKED = "grant_revoked"
 REASON_KEY_ROTATED = "key_rotated"
 REASON_CLIENT_CLOSED = "client_closed"
 REASON_HOST_CLOSED = "host_closed"
+
+# --------------------------------------------------------------------------- #
+# ICE service policy + admin web session (Kanade WebUI / Cloudflare TURN)
+# --------------------------------------------------------------------------- #
+
+#: One Kanade deployment manages exactly one service policy in this version.
+ICE_SERVICE_DEFAULT_ID = "default"
+
+#: Selectable signing providers.  ``coturn`` signs locally with a shared
+#: secret; ``cloudflare`` asks Cloudflare Realtime TURN to issue credentials.
+ICE_PROVIDER_COTURN = "coturn"
+ICE_PROVIDER_CLOUDFLARE = "cloudflare"
+ICE_PROVIDERS = (ICE_PROVIDER_COTURN, ICE_PROVIDER_CLOUDFLARE)
+
+#: ``ice_services.last_issue_status`` vocabulary (read-only admin state).
+ICE_ISSUE_STATUS_NEVER_ISSUED = "never_issued"
+ICE_ISSUE_STATUS_SUCCESS = "issued"
+ICE_ISSUE_STATUS_FAILURE = "issue_failed"
+
+#: Independent STUN fallback used when a service enables STUN but has no
+#: usable STUN node of its own.
+DEFAULT_STUN_FALLBACK_URL = "stun:stun.cloudflare.com:3478"
+
+#: Admin web sessions are short lived, server-side revocable same-origin
+#: sessions for the configuration surface only (never for ``/v1/sessions/*``).
+ADMIN_WEB_SESSION_TTL_SECONDS = 15 * 60
 
 # Machine readable refusal codes (tests and sidecars switch on these).
 ERR_GRANT_NOT_FOUND = "grant_not_found"
@@ -385,6 +433,58 @@ class SessionTicket(Base):
         )
 
 
+class IceService(Base):
+    """Service-level ICE policy, separated from the node catalogue.
+
+    One Kanade deployment manages exactly one service policy in this version;
+    its id is the constant :data:`ICE_SERVICE_DEFAULT_ID` (``"default"``).
+    Service ownership is resolved from this server-side trusted record at
+    issuance time -- a caller can never pick a policy by sending a
+    ``service_id``.
+
+    * ``provider`` selects the default signing lane (``coturn`` local HMAC or
+      ``cloudflare`` Realtime TURN server-side issuance).
+    * ``relay_enabled`` / ``stun_enabled`` are the two independent settings
+      shown in the admin UI ("allow this service to use TURN Relay" and the
+      independent STUN configuration).
+    * ``credential_ref`` is a *name* resolving to a Cloudflare TURN key
+      (key ID + bearer) in the server-side secret store -- never a secret
+      value, same discipline as ``IceServer.secret_ref``.
+    * ``key_version`` / ``revision`` support rotation; ``revision`` is bumped
+      on every policy write so an in-flight issuance can detect a concurrent
+      policy change and discard its result.
+    * ``last_issue_status`` / ``last_issue_at`` carry the read-only admin
+      state ("never_issued" | "issued" | "issue_failed"); they are updated by
+      the signing lane, never by the caller.
+    """
+
+    __tablename__ = "ice_services"
+    __table_args__ = (
+        CheckConstraint(
+            f"provider IN ({', '.join(repr(p) for p in ICE_PROVIDERS)})",
+            name="ck_ice_services_provider",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    relay_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    stun_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    credential_ref: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    key_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    last_issue_status: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    last_issue_at: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[int] = mapped_column(Integer, nullable=False, default=now_seconds)
+    updated_at: Mapped[int] = mapped_column(Integer, nullable=False, default=now_seconds)
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<IceService {self.id} provider={self.provider} "
+            f"relay={self.relay_enabled} stun={self.stun_enabled}>"
+        )
+
+
 class IceServer(Base):
     """STUN/TURN node used only to *sign* short lived coturn credentials.
 
@@ -392,12 +492,23 @@ class IceServer(Base):
     API process environment under ``KANADE_TURN_SECRET_<secret_ref>`` and is
     resolved only while signing (see ``kanade.domain.turn.resolve_secret``).
     API responses return ``secret_ref`` and never the secret value.
+
+    ``service_id`` names the :class:`IceService` policy that owns this node.
+    It defaults to :data:`ICE_SERVICE_DEFAULT_ID`; migrations backfill and
+    constrain it, and nothing else about a node row ever changes on upgrade.
     """
 
     __tablename__ = "ice_servers"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     kind: Mapped[str] = mapped_column(String(8), nullable=False)  # stun | turn
+    service_id: Mapped[str] = mapped_column(
+        String(16),
+        ForeignKey("ice_services.id", name="fk_ice_servers_service_id"),
+        nullable=False,
+        default=ICE_SERVICE_DEFAULT_ID,
+        index=True,
+    )
     urls: Mapped[Any] = mapped_column(JSON, nullable=False)
     region: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
@@ -426,13 +537,51 @@ class IceServer(Base):
         return f"<IceServer {self.id} kind={self.kind} region={self.region}>"
 
 
+class AdminWebSession(Base):
+    """Same-origin admin web session for the configuration surface only.
+
+    Deliberately separate from device-bound tokens: a browser login must
+    never satisfy the "device binding token + admin" check of the ICE
+    management API and can never reach ``/v1/sessions/*`` issuance.
+
+    Only the SHA-256 digest of the session token is stored (same policy as
+    :class:`SessionTicket`); the plaintext exists once, in the issuing
+    ``Set-Cookie`` response.  The CSRF token is *derived*, not stored:
+    :func:`derive_admin_csrf_token` HMACs the stored digest with the server
+    secret, so no extra column is needed and the CSRF value is bound to the
+    session.  ``revoked_at`` makes the session server-side revocable.
+    """
+
+    __tablename__ = "admin_web_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("users.id", name="fk_admin_web_sessions_user_id"),
+        nullable=False,
+        index=True,
+    )
+    issued_at: Mapped[int] = mapped_column(Integer, nullable=False, default=now_seconds)
+    expires_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    revoked_at: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    @property
+    def is_live(self) -> bool:
+        return self.revoked_at is None and self.expires_at > now_seconds()
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<AdminWebSession user={self.user_id} expires_at={self.expires_at}>"
+
+
 def registered_tables() -> Tuple[str, ...]:
     """Table names this lane contributes (migration wiring / diagnostics)."""
 
     return (
         ConnectionSession.__tablename__,
         SessionTicket.__tablename__,
+        IceService.__tablename__,
         IceServer.__tablename__,
+        AdminWebSession.__tablename__,
     )
 
 
@@ -703,6 +852,56 @@ def hash_ticket_token(token: str) -> str:
     """SHA-256 hex digest of a bearer ticket token (plaintext is never stored)."""
 
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def hash_admin_web_token(token: str) -> str:
+    """SHA-256 hex digest of an admin web session token (plaintext never stored)."""
+
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def derive_admin_csrf_token(token_hash: str) -> str:
+    """Derive the CSRF token for a live admin web session by HMAC.
+
+    The CSRF value is a keyed HMAC over the *stored* session digest, so it is
+    bound to exactly one session, needs no dedicated column, and is never
+    derivable by a cross-site attacker (they know neither the server secret
+    nor the session digest).  Rotating ``KANADE_SECRET`` invalidates every
+    admin web session's CSRF token together with its cookies.
+    """
+
+    return hmac.new(
+        settings().secret,
+        b"kanade-admin-web-csrf:" + token_hash.encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def issue_admin_web_session(
+    db: Session,
+    *,
+    user_id: str,
+    now: Optional[int] = None,
+    ttl_seconds: int = ADMIN_WEB_SESSION_TTL_SECONDS,
+) -> Tuple[AdminWebSession, str]:
+    """Mint a short-lived admin web session; returns ``(row, plaintext_token)``.
+
+    The caller renders the plaintext once into a ``Secure``, ``HttpOnly``,
+    ``SameSite`` cookie; only :attr:`AdminWebSession.token_hash` is persisted.
+    This lane never commits -- the API handler owns the transaction.
+    """
+
+    stamp = now_seconds() if now is None else int(now)
+    token = secrets.token_urlsafe(32)
+    row = AdminWebSession(
+        token_hash=hash_admin_web_token(token),
+        user_id=user_id,
+        issued_at=stamp,
+        expires_at=stamp + int(ttl_seconds),
+    )
+    db.add(row)
+    db.flush()
+    return row, token
 
 
 def revoke_session_tickets(

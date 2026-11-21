@@ -11,6 +11,14 @@ host uses to answer **Kanade** pairing requests. It is the 主机伴随程序 of
 
 This is an M1 control-plane component. There is no data plane in it.
 
+## 应该去哪里？
+
+- **管理员**去 Kanade 自己的 HTTPS 首页 `/` 配置 STUN/TURN。Foundation 的
+  `stun_servers` 只用于它自己的 NAT 探测，不会配置 Kanade。
+- **主机用户**去 Kanade 伴随程序登录并处理云端配对申请。伴随程序不管理 ICE。
+- **首次原生配对**仍在 Foundation 面板输入 Moonlight 显示的 PIN。该面板没有
+  “在线服务 / Kanade”是决定 ③A 的预期，不是安装失败。
+
 ## What it does
 
 | | |

@@ -97,6 +97,7 @@ __all__ = [
     "current_device",
     "current_user",
     "router",
+    "verify_password_credentials",
 ]
 
 router = APIRouter(tags=["auth"])
@@ -520,28 +521,36 @@ def _issuance_or_429(db: Session, key: str, scope: str) -> None:
 # --------------------------------------------------------------------------- #
 
 
-@router.post("/auth/login", response_model=TokenPair, summary="Exchange credentials for tokens")
-def login(
-    payload: LoginIn,
-    request: Request,
-    db: Annotated[Session, Depends(get_db)],
-) -> TokenPair:
-    """Password login for an account provisioned through the invite-only CLI.
+def verify_password_credentials(
+    db: Session,
+    request: Request | None,
+    *,
+    login: str,
+    password: str,
+) -> store.User:
+    """Verify a login/password pair against the throttled account/IP counters.
 
-    Two independent persistent limits apply: per normalized login (account
-    lockout) and per source address (bounds password spraying across accounts).
+    Shared by ``POST /auth/login`` and the admin web session login so both
+    surfaces enforce the identical account lockout and password-spraying
+    budgets.  "Unknown login" and "wrong password" run exactly one Argon2id
+    verification (a dummy hash equalises the timing), register failures on
+    both counters, and raise the same ``invalid_credentials`` 401.  A
+    disabled account raises ``user_disabled`` 403.
+
+    This helper never issues a token of any kind -- callers own whatever
+    credential (token pair or admin web session) they mint afterwards.
     """
-    login_norm = sec.normalize_login(payload.login)
+    login_norm = sec.normalize_login(login)
     account_key = store.throttle_key("login", login_norm)
     ip_key = store.throttle_key("login_ip", _client_ip(request))
     _throttle_or_429(db, account_key, "login")
     _throttle_or_429(db, ip_key, "login")
 
-    user = store.get_user_by_login(db, payload.login)
+    user = store.get_user_by_login(db, login)
     # Always run exactly one Argon2id verification so "unknown login" and
     # "wrong password" cost the same wall-clock time.
     password_hash = user.password_hash if user is not None else _dummy_password_hash()
-    password_ok = sec.verify_password(password_hash, payload.password)
+    password_ok = sec.verify_password(password_hash, password)
     if user is None or not password_ok:
         store.register_throttle_failure(db, account_key, scope="login")
         store.register_throttle_failure(db, ip_key, scope="login_ip")
@@ -553,6 +562,23 @@ def login(
         raise _error(status.HTTP_403_FORBIDDEN, "user_disabled", "account is disabled")
 
     store.clear_throttle(db, account_key)
+    return user
+
+
+@router.post("/auth/login", response_model=TokenPair, summary="Exchange credentials for tokens")
+def login(
+    payload: LoginIn,
+    request: Request,
+    db: Annotated[Session, Depends(get_db)],
+) -> TokenPair:
+    """Password login for an account provisioned through the invite-only CLI.
+
+    Two independent persistent limits apply: per normalized login (account
+    lockout) and per source address (bounds password spraying across accounts).
+    """
+    user = verify_password_credentials(
+        db, request, login=payload.login, password=payload.password
+    )
     issued = store.issue_tokens(db, user_id=user.id)
     db.commit()
     return _token_pair(db, issued)

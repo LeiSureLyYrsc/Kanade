@@ -440,6 +440,167 @@
         "title": "HostRegisteredOut",
         "type": "object"
       },
+      "IceCredentialsGrouped": {
+        "description": "Grouped ICE contract: named model, never any secret references.",
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "iceServers": {
+            "items": {
+              "$ref": "#/components/schemas/IceServerGroup"
+            },
+            "minItems": 1,
+            "title": "Iceservers",
+            "type": "array"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_available": {
+            "title": "Turn Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "iceServers",
+          "turn_available",
+          "role",
+          "session_id"
+        ],
+        "title": "IceCredentialsGrouped",
+        "type": "object"
+      },
+      "IceCredentialsLegacy": {
+        "description": "The frozen M1 flat contract, named for OpenAPI.  Nulls are preserved.",
+        "properties": {
+          "credential": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "key_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Version"
+          },
+          "realm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Realm"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "secret_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret Ref"
+          },
+          "servers": {
+            "items": {
+              "$ref": "#/components/schemas/IceServerEntry"
+            },
+            "title": "Servers",
+            "type": "array"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_available": {
+            "title": "Turn Available",
+            "type": "boolean"
+          },
+          "urls": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Urls",
+            "type": "array"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "required": [
+          "servers",
+          "urls",
+          "turn_available",
+          "role",
+          "session_id"
+        ],
+        "title": "IceCredentialsLegacy",
+        "type": "object"
+      },
       "IceServerCreateRequest": {
         "additionalProperties": false,
         "properties": {
@@ -527,6 +688,95 @@
           "urls"
         ],
         "title": "IceServerCreateRequest",
+        "type": "object"
+      },
+      "IceServerEntry": {
+        "description": "One legacy ``servers`` entry: ids and configuration names only.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "realm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Realm"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "urls": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Urls",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "urls"
+        ],
+        "title": "IceServerEntry",
+        "type": "object"
+      },
+      "IceServerGroup": {
+        "description": "One grouped ICE entry.  STUN groups carry ``urls`` only.",
+        "properties": {
+          "credential": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential"
+          },
+          "urls": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Urls",
+            "type": "array"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "required": [
+          "urls"
+        ],
+        "title": "IceServerGroup",
         "type": "object"
       },
       "IceServerUpdateRequest": {
@@ -638,6 +888,75 @@
           }
         },
         "title": "IceServerUpdateRequest",
+        "type": "object"
+      },
+      "IceServicePatch": {
+        "additionalProperties": false,
+        "properties": {
+          "credential_ref": {
+            "anyOf": [
+              {
+                "maxLength": 48,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Ref"
+          },
+          "key_version": {
+            "anyOf": [
+              {
+                "maximum": 1000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Version"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "enum": [
+                  "coturn",
+                  "cloudflare"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "relay_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relay Enabled"
+          },
+          "stun_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stun Enabled"
+          }
+        },
+        "title": "IceServicePatch",
         "type": "object"
       },
       "InstallationChallengeIn": {
@@ -1341,6 +1660,42 @@
         ],
         "title": "ValidationError",
         "type": "object"
+      },
+      "WebLoginIn": {
+        "additionalProperties": false,
+        "properties": {
+          "login": {
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Login",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "login",
+          "password"
+        ],
+        "title": "WebLoginIn",
+        "type": "object"
+      },
+      "WebSessionOut": {
+        "properties": {
+          "csrf_token": {
+            "title": "Csrf Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "csrf_token"
+        ],
+        "title": "WebSessionOut",
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -1359,26 +1714,8 @@
   "paths": {
     "/v1/admin/ice-servers": {
       "get": {
-        "description": "List configured STUN/TURN nodes.  Never returns a shared secret.\n\nAdministrators see disabled nodes too; ``secret_configured`` reports only\nwhether the referenced environment key exists in this process.",
+        "description": "List nodes of the default service, including disabled ones.\n\nResponses carry ``secret_ref`` (a name) and a boolean\n``secret_configured`` -- never a shared secret value.",
         "operationId": "list_ice_servers_v1_admin_ice_servers_get",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "authorization",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -1391,35 +1728,20 @@
               }
             },
             "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "List Ice Servers",
+        "summary": "List configured STUN/TURN nodes",
         "tags": [
-          "sessions"
+          "admin-ice"
         ]
       },
       "post": {
-        "description": "Create a node.  ``secret_ref`` is a name resolved from the environment.",
+        "description": "Create a node owned by the default service policy.\n\n``secret_ref`` is a validated name resolved from the environment at\nsigning time; the value is never read or echoed here.",
         "operationId": "create_ice_server_v1_admin_ice_servers_post",
         "parameters": [
           {
             "in": "header",
-            "name": "authorization",
+            "name": "X-CSRF-Token",
             "required": false,
             "schema": {
               "anyOf": [
@@ -1430,7 +1752,7 @@
                   "type": "null"
                 }
               ],
-              "title": "Authorization"
+              "title": "X-Csrf-Token"
             }
           }
         ],
@@ -1468,20 +1790,15 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Create Ice Server",
+        "summary": "Create a node",
         "tags": [
-          "sessions"
+          "admin-ice"
         ]
       }
     },
     "/v1/admin/ice-servers/{server_id}": {
       "delete": {
-        "description": "Delete a node.\n\nCredentials already issued against it stay valid until their own TTL: this\nAPI cannot reclaim a live coturn allocation, only the TURN server's timers\ncan (PLAN section 10).  Removing the node stops *new* credentials.",
+        "description": "Delete a node; already-issued credentials live out their own TTL.\n\nDeleting the last valid configured STUN node is refused while the service\nstill has STUN enabled (add a replacement first, or turn STUN off).",
         "operationId": "delete_ice_server_v1_admin_ice_servers__server_id__delete",
         "parameters": [
           {
@@ -1497,7 +1814,7 @@
           },
           {
             "in": "header",
-            "name": "authorization",
+            "name": "X-CSRF-Token",
             "required": false,
             "schema": {
               "anyOf": [
@@ -1508,7 +1825,7 @@
                   "type": "null"
                 }
               ],
-              "title": "Authorization"
+              "title": "X-Csrf-Token"
             }
           }
         ],
@@ -1527,18 +1844,13 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Delete Ice Server",
+        "summary": "Delete a node",
         "tags": [
-          "sessions"
+          "admin-ice"
         ]
       },
       "patch": {
-        "description": "Update a node (priority, enablement, URLs, referenced secret name).",
+        "description": "Update priority, enablement, URLs or the referenced secret name.\n\nThe *resultant* row is validated: URLs must match the resulting ``kind``,\nand disabling or hollowing out the last valid configured STUN node is\nrefused while the service still has STUN enabled.",
         "operationId": "update_ice_server_v1_admin_ice_servers__server_id__patch",
         "parameters": [
           {
@@ -1554,7 +1866,7 @@
           },
           {
             "in": "header",
-            "name": "authorization",
+            "name": "X-CSRF-Token",
             "required": false,
             "schema": {
               "anyOf": [
@@ -1565,7 +1877,7 @@
                   "type": "null"
                 }
               ],
-              "title": "Authorization"
+              "title": "X-Csrf-Token"
             }
           }
         ],
@@ -1603,14 +1915,227 @@
             "description": "Validation Error"
           }
         },
-        "security": [
+        "summary": "Update a node",
+        "tags": [
+          "admin-ice"
+        ]
+      }
+    },
+    "/v1/admin/ice-services/{service_id}": {
+      "get": {
+        "description": "Direct-object view of the service policy plus derived status.\n\nReading never triggers issuance; ``last_issue_status`` is whatever the\nsigning lane last recorded.",
+        "operationId": "read_ice_service_v1_admin_ice_services__service_id__get",
+        "parameters": [
           {
-            "HTTPBearer": []
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "maxLength": 16,
+              "minLength": 1,
+              "title": "Service Id",
+              "type": "string"
+            }
           }
         ],
-        "summary": "Update Ice Server",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Read Ice Service V1 Admin Ice Services  Service Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read the service-level ICE policy",
         "tags": [
-          "sessions"
+          "admin-ice"
+        ]
+      },
+      "patch": {
+        "description": "Patch the policy; every accepted change bumps ``revision``.\n\nThe effective (resultant) configuration is validated, not the delta:\nenabling Relay with the Cloudflare provider requires the referenced\n``(credential_ref, key_version)`` pair to be present in the secret store,\nwhile disabling always succeeds even when the reference is missing.",
+        "operationId": "update_ice_service_v1_admin_ice_services__service_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "maxLength": 16,
+              "minLength": 1,
+              "title": "Service Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IceServicePatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Update Ice Service V1 Admin Ice Services  Service Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update the service-level ICE policy",
+        "tags": [
+          "admin-ice"
+        ]
+      }
+    },
+    "/v1/admin/web/login": {
+      "post": {
+        "description": "Password login for the configuration surface; issues **no** bearer tokens.\n\nShares the account/IP throttles with ``POST /auth/login`` and reuses the\nsame constant-time credential verification.  Only ``admin`` accounts get a\nsession; success is a ``Secure``/``HttpOnly``/``SameSite=strict``\n``__Host-`` cookie plus an empty body.",
+        "operationId": "web_login_v1_admin_web_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebLoginIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start an admin web session",
+        "tags": [
+          "admin-web"
+        ]
+      }
+    },
+    "/v1/admin/web/logout": {
+      "post": {
+        "description": "Idempotent logout: revoke the stored session row and clear the cookie.\n\nA *live* session must prove same-origin intent exactly like any other\nwrite (HTTPS, exact ``Origin``, matching ``X-CSRF-Token``); without those\nthe session is left untouched.  With no live session the call is a no-op\n``204`` and still instructs the agent to drop any stale cookie.  The\nclearing ``Set-Cookie`` repeats every ``__Host-`` attribute so conforming\nagents actually match and delete the cookie.",
+        "operationId": "web_logout_v1_admin_web_logout_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke the current admin web session",
+        "tags": [
+          "admin-web"
+        ]
+      }
+    },
+    "/v1/admin/web/session": {
+      "get": {
+        "description": "Return the session-bound CSRF token; 401 when the session is not live.",
+        "operationId": "web_session_v1_admin_web_session_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebSessionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Describe the current admin web session",
+        "tags": [
+          "admin-web"
         ]
       }
     },
@@ -3371,7 +3896,7 @@
     },
     "/v1/sessions/{session_id}/ice-credentials": {
       "post": {
-        "description": "Either party of a *live* session receives signed STUN/TURN credentials.\n\nThe live grant, lease and current key versions are rechecked at issuance\n(:func:`authorize_session_participant`), so a revoked grant or a rekey stops\nnew credentials immediately.\n\nThe credential itself is a coturn ``use-auth-secret`` compatibility token\nwith the PLAN default lifetime of 10 minutes -- deliberately **not** clamped\nto the 90s lease.  It authorizes a TURN allocation; it is not a Sunshine\ngrant, not a per-peer capability, and its expiry is not what reclaims an\nexisting allocation (PLAN sections 4 and 10). Whether a new allocation is\nrequired when credentials change is a later data-plane verification item.\n\nNothing is stored and no candidate is exchanged: this endpoint only signs.",
+        "description": "Either party of a *live* session receives STUN/TURN credentials.\n\nThe service policy decides between STUN-only, local coturn signing and\nCloudflare server-side issuance; the caller can only choose the response\ncontract.  Authorization (device binding, participant role, grant, lease,\nkey versions) is checked before *and* after any vendor exchange, and the\ncredential lifetime stays 600 seconds regardless of the issuer.",
         "operationId": "ice_credentials_v1_sessions__session_id__ice_credentials_post",
         "parameters": [
           {
@@ -3386,7 +3911,7 @@
             }
           },
           {
-            "description": "Optional region hint used only to order TURN node selection. There is no automatic region detection yet; priority is the fallback.",
+            "description": "Optional region hint used only to order coturn TURN node selection. There is no automatic region detection; priority is the fallback.",
             "in": "query",
             "name": "preferred_region",
             "required": false,
@@ -3400,8 +3925,27 @@
                   "type": "null"
                 }
               ],
-              "description": "Optional region hint used only to order TURN node selection. There is no automatic region detection yet; priority is the fallback.",
+              "description": "Optional region hint used only to order coturn TURN node selection. There is no automatic region detection; priority is the fallback.",
               "title": "Preferred Region"
+            }
+          },
+          {
+            "description": "Response contract: omit for the legacy flat shape; 'ice-servers' selects the named grouped model.",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "ice-servers",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Response contract: omit for the legacy flat shape; 'ice-servers' selects the named grouped model.",
+              "title": "Format"
             }
           },
           {
@@ -3426,9 +3970,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Ice Credentials V1 Sessions  Session Id  Ice Credentials Post",
-                  "type": "object"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/IceCredentialsLegacy"
+                    },
+                    {
+                      "$ref": "#/components/schemas/IceCredentialsGrouped"
+                    }
+                  ],
+                  "title": "Response Ice Credentials V1 Sessions  Session Id  Ice Credentials Post"
                 }
               }
             },
@@ -3452,13 +4002,13 @@
         ],
         "summary": "Ice Credentials",
         "tags": [
-          "sessions"
+          "ice"
         ]
       }
     },
     "/v1/sessions/{session_id}/renew": {
       "post": {
-        "description": "Either party extends the online lease (default every 30s).\n\nRenewal rechecks the grant, so a revocation that happened after acceptance\nstops the lease from being extended (PLAN \u2463A).",
+        "description": "Either party extends the online lease (default every 30s).\n\nRenewal rechecks the grant, so a revocation that happened after acceptance\nstops the lease from being extended (PLAN ④A).",
         "operationId": "renew_v1_sessions__session_id__renew_post",
         "parameters": [
           {

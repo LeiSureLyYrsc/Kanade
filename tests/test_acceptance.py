@@ -44,8 +44,10 @@ from kanade.persistence import identity as identity_store
 from kanade.persistence import sessions as sessions_repo
 from kanade.persistence.identity import Installation as InstallationRow
 from kanade.persistence.pairing import AuditEvent, Grant, Host, OutboxEvent, PairRequest
-from kanade.persistence.sessions import ConnectionSession, SessionTicket
+from kanade.persistence.sessions import ConnectionSession, IceService, SessionTicket
 from kanade.security import identity as sec
+
+from tests.test_sessions import _legacy_coturn_service  # noqa: E402
 
 ALICE_LOGIN = "alice@example.test"
 ALICE_PASSWORD = "alice-account-password"
@@ -1305,6 +1307,10 @@ def test_ice_credentials_require_a_live_session_and_never_reveal_the_secret(
 
     secret = "acceptance-turn-shared-secret-0123456789"
     monkeypatch.setenv("KANADE_TURN_SECRET_ACCEPTANCE", secret)
+    # These assertions are the frozen pre-WebUI coturn contract: pin the
+    # service policy to the legacy lane explicitly (fresh databases seed the
+    # Cloudflare / STUN-on / Relay-off first-version defaults).
+    _legacy_coturn_service(db)
 
     admin = _register_account(db, client, ADMIN_LOGIN, ADMIN_PASSWORD, role="admin")
     admin_client = _enroll(client, admin.user_token, role="client", label="Admin console")
@@ -1442,6 +1448,7 @@ def test_ice_credentials_degrade_to_stun_only_without_a_turn_node(client, db, wo
     """
 
     monkeypatch.setenv("KANADE_TURN_SECRET_ACCEPTANCE", "another-turn-secret-0123456789")
+    _legacy_coturn_service(db)
     admin = _register_account(db, client, ADMIN_LOGIN, ADMIN_PASSWORD, role="admin")
     admin_client = _enroll(client, admin.user_token, role="client", label="Admin console")
 
@@ -1506,6 +1513,14 @@ def test_ice_credentials_degrade_to_stun_only_without_a_turn_node(client, db, wo
     assert payload["urls"] == ["stun:stun.example.test:3478"]
 
     # Deleting both nodes is a real refusal, not a silently empty answer.
+    # (With the STUN fallback that ships in the first-version defaults, "no
+    # nodes left" alone would now degrade to the documented public STUN URL;
+    # pin STUN off so this scenario keeps asserting the fail-closed refusal.)
+    db.expire_all()
+    service = db.get(IceService, sessions_repo.ICE_SERVICE_DEFAULT_ID)
+    assert service is not None
+    service.stun_enabled = False
+    db.commit()
     for server_id in (turn_id, stun.json()["ice_server"]["id"]):
         assert (
             client.delete(

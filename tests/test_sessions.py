@@ -33,6 +33,7 @@ from kanade.persistence.identity import Installation, User
 from kanade.persistence.sessions import (
     ConnectionSession,
     IceServer,
+    IceService,
     SessionTicket,
     TICKET_ROLE_CLIENT,
     TICKET_ROLE_HOST,
@@ -1288,7 +1289,29 @@ def test_pairing_devices_view_sees_the_live_connection(
 # --------------------------------------------------------------------------- #
 
 
+def _legacy_coturn_service(
+    db, *, relay_enabled: bool = True, stun_enabled: bool = True
+) -> IceService:
+    """Pin the seeded service policy to the pre-WebUI coturn behavior.
+
+    A fresh database seeds the first-version defaults (Cloudflare provider,
+    STUN on, Relay off).  The legacy coturn assertions in this module predate
+    the service policy, so each of them configures the policy explicitly
+    instead of relying on installation defaults.
+    """
+
+    db.expire_all()
+    service = db.get(IceService, sessions_repo.ICE_SERVICE_DEFAULT_ID)
+    assert service is not None, "migration must seed the default service policy"
+    service.provider = sessions_repo.ICE_PROVIDER_COTURN
+    service.relay_enabled = relay_enabled
+    service.stun_enabled = stun_enabled
+    db.commit()
+    return service
+
+
 def _add_ice_servers(db) -> None:
+    _legacy_coturn_service(db)
     stamp = sessions_repo.now_seconds()
     db.add_all(
         [
@@ -1554,8 +1577,16 @@ def test_ice_credentials_fail_closed_without_a_configured_secret(
 
 
 def test_ice_credentials_fail_closed_with_no_nodes_at_all(
-    client: TestClient, alice: Person, live_session, monkeypatch
+    client: TestClient, db, alice: Person, live_session, monkeypatch
 ) -> None:
+    """No usable node and STUN disabled: a real refusal, not an empty answer.
+
+    (With the first-version defaults STUN would fall back to the documented
+    ``stun:stun.cloudflare.com:3478``; this legacy scenario pins STUN off so
+    the fail-closed behavior it always asserted is still what is tested.)
+    """
+
+    _legacy_coturn_service(db, stun_enabled=False)
     monkeypatch.setenv(TURN_SECRET_ENV, TURN_SECRET)
     response = client.post(
         f"/v1/sessions/{live_session['session_id']}/ice-credentials",
@@ -1714,6 +1745,15 @@ def test_admin_can_disable_and_delete_ice_servers(client: TestClient, db) -> Non
     )
     assert created.status_code == 201, created.text
     server_id = created.json()["ice_server"]["id"]
+
+    # The last valid configured STUN node is guarded while service-level STUN
+    # stays on; clearing it requires an explicit STUN-off policy change first.
+    stun_off = client.patch(
+        "/v1/admin/ice-services/default",
+        json={"stun_enabled": False},
+        headers=admin.headers(),
+    )
+    assert stun_off.status_code == 200, stun_off.text
 
     patched = client.patch(
         f"/v1/admin/ice-servers/{server_id}",

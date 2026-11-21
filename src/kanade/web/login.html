@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Kanade · 管理员登录</title>
+<link rel="stylesheet" href="/web/admin.css">
+<script src="/web/login.js" defer></script>
+</head>
+<body class="login-body">
+<main class="login-main">
+  <section class="card login-card" aria-labelledby="login-h">
+    <div class="brand brand-center">
+      <span class="brand-mark" aria-hidden="true">奏</span>
+      <div class="brand-text">
+        <h1 id="login-h">Kanade <span class="brand-dim">管理员登录</span></h1>
+        <p class="brand-sub">仅管理员可进入 ICE 管理台</p>
+      </div>
+    </div>
+
+    <div id="login-banner" class="banner" role="alert" hidden></div>
+
+    <form id="login-form" method="post" action="/v1/admin/web/login" autocomplete="off">
+      <div class="field">
+        <label for="login-name">账号</label>
+        <input type="text" id="login-name" name="login" required
+               maxlength="320" autocapitalize="none" autocorrect="off" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="login-pass">密码</label>
+        <input type="password" id="login-pass" name="password" required maxlength="1024">
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">登录</button>
+    </form>
+
+    <div class="login-note">
+      <h2 class="visually-hidden">入口说明</h2>
+      <p>管理员来 Kanade 配置 STUN / TURN；主机用户在 Kanade 伴随程序处理云端配对申请；首次原生 PIN 仍在 Foundation 面板输入。</p>
+    </div>
+  </section>
+</main>
+</body>
+</html>

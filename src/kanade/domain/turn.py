@@ -11,13 +11,17 @@ Two responsibilities:
    that grant and burns unused tickets, so a revoked grant can never be extended
    by a lease renewal (PLAN ④A: revocation has a bounded, enforced effect).
 
-2. **TURN credential signing.** coturn ``use-auth-secret`` credentials::
+2. **TURN credential signing primitives.** coturn ``use-auth-secret``
+   credentials::
 
        username   = "<expiry unix seconds>:<random alias>"
        credential = Base64(HMAC-SHA1(node shared secret, username))
 
    The HMAC-SHA1 is a coturn compatibility algorithm only.  It is **not** used
-   for password storage or for any new device signature.
+   for password storage or for any new device signature.  Node selection
+   (:func:`select_turn_server`) stays here; the policy gate, service scoping,
+   response projection and Cloudflare path live in
+   :mod:`kanade.api.ice_credentials`.
 
 Credential lifetime and what it does *not* mean
 -----------------------------------------------
@@ -83,10 +87,8 @@ __all__ = [
     "turn_credential",
     "signed_turn_credentials",
     "select_turn_server",
-    "list_enabled_servers",
     "list_all_servers",
     "secret_is_configured",
-    "ice_credentials_payload",
     "close_grant_sessions",
     "close_sessions_for_installation",
     "describe_session",
@@ -234,17 +236,6 @@ def _server_priority(server: IceServer) -> Tuple[int, str]:
     return (int(server.priority), str(server.id))
 
 
-def list_enabled_servers(db: Session) -> List[IceServer]:
-    """Enabled nodes, highest priority first (used for signing)."""
-
-    stmt = (
-        select(IceServer)
-        .where(IceServer.enabled.is_(True))
-        .order_by(IceServer.priority.asc(), IceServer.id.asc())
-    )
-    return list(db.execute(stmt).scalars())
-
-
 def list_all_servers(db: Session) -> List[IceServer]:
     """Every node including disabled ones (administration view only)."""
 
@@ -303,103 +294,6 @@ def select_turn_server(
         return (in_region, _server_priority(server))
 
     return min(candidates, key=sort_key)
-
-
-def ice_credentials_payload(
-    db: Session,
-    *,
-    session: Optional[ConnectionSession] = None,
-    preferred_region: Optional[str] = None,
-    ttl_seconds: int = TURN_CREDENTIAL_TTL_SECONDS,
-    now: Optional[int] = None,
-    environ: Optional[Dict[str, str]] = None,
-) -> Dict[str, Any]:
-    """Sign a coturn credential set for one live session.
-
-    Shape matches PLAN section 4: ``{urls, username?, credential?, expires_at}``.
-
-    Policy, per PLAN section 4:
-
-    * The default lifetime is **10 minutes** (``TURN_CREDENTIAL_TTL_SECONDS``),
-      not the 90s session lease.  Long sessions fetch a fresh credential; a
-      credential expiring is *not* a signal to tear down the media path, and
-      conversely this API is not what reclaims a coturn allocation -- only the
-      TURN server's own timers do that.
-    * The session alias is a **random** per-issuance value (coturn's
-      ``<expiry>:<alias>`` shape), not a deterministic function of the session
-      id.  A stable alias would leak a correlatable identifier to the TURN
-      server for no benefit.
-    * Live authorization *is* rechecked at issuance -- that happens in the API
-      handler via ``authorize_session_participant`` before this function is
-      called; nothing here re-derives rights from the token or the clock.
-
-    STUN-only deployments are supported: if no enabled TURN node is configured
-    but enabled STUN nodes exist, the response carries ``urls`` with no
-    ``username``/``credential`` (STUN is unauthenticated).  Only a deployment
-    with no usable node at all is an error.
-    """
-
-    stamp = sessions_repo.now_seconds() if now is None else int(now)
-    servers = list_enabled_servers(db)
-    turn_server = select_turn_server(servers, preferred_region=preferred_region)
-
-    stun_urls: List[str] = []
-    for server in servers:
-        if str(getattr(server, "kind", "")).lower() == "stun":
-            stun_urls.extend(server.url_list())
-
-    base: Dict[str, Any] = {
-        "servers": [
-            {
-                "id": server.id,
-                "kind": server.kind,
-                "urls": server.url_list(),
-                "region": server.region,
-                "realm": server.realm,
-            }
-            for server in servers
-        ],
-    }
-
-    if turn_server is None:
-        if not stun_urls:
-            raise TurnError(
-                ERR_NO_TURN_SERVER,
-                "no enabled STUN or TURN node is configured",
-                http_status=503,
-            )
-        # STUN only: candidate discovery still works, relaying does not.
-        return {
-            **base,
-            "urls": stun_urls,
-            "username": None,
-            "credential": None,
-            "expires_at": None,
-            "realm": None,
-            "region": None,
-            "key_version": None,
-            "secret_ref": None,
-            "turn_available": False,
-        }
-
-    secret = resolve_secret(turn_server.secret_ref, environ=environ)
-    # Random alias, fresh per issuance (PLAN section 4 coturn REST format).
-    credentials = signed_turn_credentials(secret, ttl_seconds=ttl_seconds, now=stamp)
-    turn_urls = turn_server.url_list()
-
-    return {
-        **base,
-        "urls": stun_urls + turn_urls,
-        "username": credentials["username"],
-        "credential": credentials["credential"],
-        "expires_at": credentials["expires_at"],
-        "realm": turn_server.realm,
-        "region": turn_server.region,
-        "key_version": turn_server.key_version,
-        # Names only -- never the shared secret itself.
-        "secret_ref": turn_server.secret_ref,
-        "turn_available": True,
-    }
 
 
 # --------------------------------------------------------------------------- #
