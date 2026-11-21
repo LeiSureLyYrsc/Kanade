@@ -64,3 +64,7 @@ $env:KANADE_TEST_DATABASE_URL = 'postgresql+psycopg://kanade@127.0.0.1:5432/kana
 ## 本轮范围
 
 M1 中的 session、ticket 和 TURN 签发只代表服务端控制状态。TURN 共享秘密由受控环境变量引用，普通账号看不到；凭证过期不是回收既有 allocation 的证明。未部署生产 coturn，未进入 M2a 端口映射、M2b ICE/P2P、M3 Relay 或 M4 客户端集成。公网串流尚未验证。
+
+## 容器部署
+
+参见 [Docker Compose 与私有 GHCR 部署说明](docs/deployment.md)，了解镜像拉取、TLS、数据库迁移和首个管理员的创建方式。

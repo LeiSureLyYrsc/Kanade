@@ -1,0 +1,30 @@
+# Tight whitelist: only files the build actually consumes are sent as context.
+# Parent directories must be re-included before their contents (docker cannot
+# re-include a file under an excluded parent).
+*
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!src
+!src/kanade
+!src/kanade/**
+!migrations
+!migrations/**
+!deploy
+!deploy/entrypoint.sh
+!deploy/healthcheck.py
+
+# Deny leaf patterns even inside approved paths (belt and braces; later rules win).
+**/__pycache__/**
+**/*.py[cod]
+**/.env
+**/.env.*
+**/*.env
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+**/*.key
+**/*.pem
+**/*.log
+**/secrets/**

@@ -1,0 +1,127 @@
+# Kanade private deployment: ghcr.io/leisurelyyrsc/kanade:latest behind a real
+# TLS proxy. No app or database ports are published; the only entrypoint is
+# Caddy on 80/443 (automatic HTTPS for KANADE_DOMAIN; set KANADE_DOMAIN=localhost
+# for CI to get Caddy's local CA).
+#
+# Required operator env (external --env-file; never commit values, see .gitignore):
+#   KANADE_DATABASE_URL   e.g. postgresql+psycopg://kanade:<pw>@db:5432/kanade
+#                         (drivername must be exactly "postgresql+psycopg" and the
+#                         user/password/db must match POSTGRES_USER/POSTGRES_PASSWORD/POSTGRES_DB)
+#   KANADE_SECRET         >= 32 random chars (settings.py hard-fails below 32)
+#   POSTGRES_PASSWORD     database password for POSTGRES_USER (default "kanade")
+#   KANADE_DOMAIN         public HTTPS host name (Caddy automatic HTTPS)
+# Optional:
+#   POSTGRES_USER / POSTGRES_DB   (default "kanade" / "kanade")
+#   KANADE_EDGE_SUBNET            edge network CIDR (default 172.31.255.0/29)
+#   KANADE_PROXY_IP               proxy's fixed IPv4 inside that subnet
+#                                 (default 172.31.255.2; must lie inside
+#                                 KANADE_EDGE_SUBNET)
+#   KANADE_APP_IP                 app's distinct edge IPv4 (default 172.31.255.3)
+#
+# Topology: proxy joins "edge" (has outbound internet for ACME) with the fixed
+# IP above; app joins "edge" + "dbnet"; db/migrate join "dbnet" only (internal).
+# uvicorn trusts X-Forwarded-* from KANADE_PROXY_IP only.
+#
+# Operator commands:
+#   docker compose --env-file /secure/kanade.env up -d
+#   docker compose --env-file /secure/kanade.env exec app python -m kanade.cli user create --role admin --login admin
+
+name: kanade
+
+networks:
+  edge:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${KANADE_EDGE_SUBNET:-172.31.255.0/29}
+    # Not internal: the proxy needs outbound internet for ACME/TLS.
+  dbnet:
+    driver: bridge
+    internal: true # database lane has no route off the host
+
+volumes:
+  kanade_pgdata:
+  caddy_data:
+  caddy_config:
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kanade}
+      POSTGRES_DB: ${POSTGRES_DB:-kanade}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (e.g. via --env-file)}
+    volumes:
+      - kanade_pgdata:/var/lib/postgresql/data
+    networks:
+      - dbnet
+    # TCP readiness on 127.0.0.1 -- not the temporary init-time Unix socket.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  migrate:
+    image: ghcr.io/leisurelyyrsc/kanade:latest
+    command: ["migrate", "upgrade", "head"]
+    environment:
+      KANADE_DATABASE_URL: ${KANADE_DATABASE_URL:?set KANADE_DATABASE_URL (e.g. via --env-file)}
+      KANADE_SECRET: ${KANADE_SECRET:?set KANADE_SECRET (e.g. via --env-file)}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - dbnet
+    restart: "no"
+
+  app:
+    image: ghcr.io/leisurelyyrsc/kanade:latest
+    restart: unless-stopped
+    environment:
+      KANADE_DATABASE_URL: ${KANADE_DATABASE_URL:?set KANADE_DATABASE_URL (e.g. via --env-file)}
+      KANADE_SECRET: ${KANADE_SECRET:?set KANADE_SECRET (e.g. via --env-file)}
+      # The entrypoint validates this as a literal IPv4 and trusts forwarded
+      # headers from this address only.
+      KANADE_PROXY_IP: ${KANADE_PROXY_IP:-172.31.255.2}
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      edge:
+        # Do not let the app claim the proxy IP before the proxy starts.
+        ipv4_address: ${KANADE_APP_IP:-172.31.255.3}
+      dbnet: {}
+    # No published ports: reachable only via the proxy on the edge network.
+    # Health check is inherited from the image (TCP + SELECT 1 + /login probe)
+    # and runs with the container env, so it sees KANADE_DATABASE_URL directly.
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    environment:
+      KANADE_DOMAIN: ${KANADE_DOMAIN:?set KANADE_DOMAIN to the HTTPS host name (use localhost for CI)}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      edge:
+        ipv4_address: ${KANADE_PROXY_IP:-172.31.255.2}
+    healthcheck:
+      # BusyBox wget ships with caddy:2-alpine; explicit IPv4 admin endpoint.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
