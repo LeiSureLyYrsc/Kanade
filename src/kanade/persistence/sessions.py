@@ -93,6 +93,8 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from kanade.persistence.db import Base
 from kanade.persistence.identity import Installation, User
 from kanade.persistence.pairing import Grant, Host, OutboxEvent
+from kanade.security import identity as sec_identity
+from kanade.security import session_activation as activation_format
 from kanade.settings import settings
 
 __all__ = [
@@ -100,6 +102,7 @@ __all__ = [
     "SessionError",
     "ConnectionSession",
     "SessionTicket",
+    "SessionActivation",
     "IceService",
     "IceServer",
     "AdminWebSession",
@@ -132,6 +135,8 @@ __all__ = [
     "REASON_LEASE_EXPIRED",
     "REASON_GRANT_REVOKED",
     "REASON_KEY_ROTATED",
+    "REASON_ACTIVATION_CONFLICT",
+    "REASON_ACTIVATION_MISMATCH",
     "lock_grant",
     "lock_installations",
     "lock_session",
@@ -148,6 +153,10 @@ __all__ = [
     "accept_session",
     "issue_session_ticket",
     "consume_session_ticket",
+    "activate_session",
+    "current_session_for_installation",
+    "get_session_activation",
+    "session_activation_snapshot",
     "renew_session",
     "authorize_session_participant",
     "authorize_session_reader",
@@ -202,6 +211,10 @@ REASON_GRANT_REVOKED = "grant_revoked"
 REASON_KEY_ROTATED = "key_rotated"
 REASON_CLIENT_CLOSED = "client_closed"
 REASON_HOST_CLOSED = "host_closed"
+#: A second, contradictory activation for the same role closed the session.
+REASON_ACTIVATION_CONFLICT = "activation_conflict"
+#: The two participants presented different channel bindings; fail closed.
+REASON_ACTIVATION_MISMATCH = "activation_mismatch"
 
 # --------------------------------------------------------------------------- #
 # ICE service policy + admin web session (Kanade WebUI / Cloudflare TURN)
@@ -259,6 +272,10 @@ ERR_OFFER_EXPIRED = "offer_expired"
 ERR_LEASE_EXPIRED = "lease_expired"
 ERR_TICKET_INVALID = "ticket_invalid"
 ERR_TICKET_ROLE_INVALID = "ticket_role_invalid"
+ERR_CHANNEL_BINDING_INVALID = "channel_binding_invalid"
+ERR_ACTIVATION_PROOF_INVALID = "activation_proof_invalid"
+ERR_ACTIVATION_CONFLICT = "activation_conflict"
+ERR_ACTIVATION_MISMATCH = "activation_mismatch"
 
 
 def now_seconds() -> int:
@@ -433,6 +450,73 @@ class SessionTicket(Base):
         )
 
 
+class SessionActivation(Base):
+    """One participant's recorded proof of an activated session binding.
+
+    Created only by :func:`activate_session`, which (in order) rechecks the
+    whole grant/session state under the standard lock order, verifies an
+    Ed25519 proof of installation key possession over the
+    ``session-activation-v1`` canonical message, and atomically consumes the
+    participant's single-use ticket inside the same transaction.
+
+    * At most one row exists per ``(session_id, role)`` -- ``role`` and every
+      identity field are derived from the locked session row, never from the
+      caller's request.
+    * Both rows of one session must carry the *same* ``channel_binding`` (the
+      lowercase hex of a strict 32 byte wire digest); a disagreement closes
+      the session instead of recording a contradiction (fail closed).
+    * The digest is not echoed by any API response, error or log.
+
+    Note this records *that both parties agreed on one binding digest*: the
+    API cannot attest which transport produced it.  Consumers must
+    independently enforce the verified channel binding and their own
+    monotonic lease deadlines.
+    """
+
+    __tablename__ = "session_activations"
+    __table_args__ = (
+        UniqueConstraint(
+            "session_id", "role", name="uq_session_activations_session_role"
+        ),
+        UniqueConstraint("ticket_id", name="uq_session_activations_ticket_id"),
+        CheckConstraint(
+            "role IN ('host', 'client')", name="ck_session_activations_role"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    session_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey(
+            "connection_sessions.id", name="fk_session_activations_session_id"
+        ),
+        nullable=False,
+        index=True,
+    )
+    role: Mapped[str] = mapped_column(String(8), nullable=False)
+    installation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey(
+            "installations.id", name="fk_session_activations_installation_id"
+        ),
+        nullable=False,
+    )
+    key_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    ticket_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("session_tickets.id", name="fk_session_activations_ticket_id"),
+        nullable=False,
+    )
+    channel_binding: Mapped[str] = mapped_column(String(64), nullable=False)
+    activated_at: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<SessionActivation session={self.session_id} "
+            f"role={self.role} key_version={self.key_version}>"
+        )
+
+
 class IceService(Base):
     """Service-level ICE policy, separated from the node catalogue.
 
@@ -579,6 +663,7 @@ def registered_tables() -> Tuple[str, ...]:
     return (
         ConnectionSession.__tablename__,
         SessionTicket.__tablename__,
+        SessionActivation.__tablename__,
         IceService.__tablename__,
         IceServer.__tablename__,
         AdminWebSession.__tablename__,
@@ -985,15 +1070,45 @@ def consume_session_ticket(
         else int(session.client_key_version)
     )
 
-    token_hash = hash_ticket_token(token)
+    return _consume_bound_ticket(
+        db,
+        token_hash=hash_ticket_token(token),
+        session_id=session.id,
+        installation_id=installation_id,
+        role=role,
+        key_version=expected_key_version,
+        stamp=stamp,
+    )
+
+
+def _consume_bound_ticket(
+    db: Session,
+    *,
+    token_hash: str,
+    session_id: str,
+    installation_id: str,
+    role: str,
+    key_version: int,
+    stamp: int,
+) -> SessionTicket:
+    """Atomic conditional ticket redemption shared by every spending path.
+
+    One single-row ``UPDATE ... WHERE token_hash AND full scope AND unused
+    AND unexpired``; exactly one row must change.  The caller must already
+    hold the grant, installation and session locks and have run the full
+    session rechecks *in this same transaction* -- this helper only spends
+    the token, it never re-validates or re-locks, so the security predicates
+    exist exactly once and cannot drift between callers.
+    """
+
     result = db.execute(
         update(SessionTicket)
         .where(
             SessionTicket.token_hash == token_hash,
-            SessionTicket.session_id == session.id,
+            SessionTicket.session_id == session_id,
             SessionTicket.installation_id == installation_id,
             SessionTicket.role == role,
-            SessionTicket.key_version == expected_key_version,
+            SessionTicket.key_version == key_version,
             SessionTicket.used_at.is_(None),
             SessionTicket.revoked_at.is_(None),
             SessionTicket.expires_at > stamp,
@@ -1015,6 +1130,347 @@ def consume_session_ticket(
     ).scalar_one()
     db.flush()
     return ticket
+
+
+# --------------------------------------------------------------------------- #
+# Session activation (contract session-activation-v1)
+# --------------------------------------------------------------------------- #
+
+
+def get_session_activation(
+    db: Session, session_id: str, role: str
+) -> Optional[SessionActivation]:
+    """The recorded activation for one ``(session_id, role)``, if any."""
+
+    if not session_id or role not in TICKET_ROLES:
+        return None
+    stmt = select(SessionActivation).where(
+        SessionActivation.session_id == session_id,
+        SessionActivation.role == role,
+    )
+    return db.execute(stmt).scalar_one_or_none()
+
+
+def activate_session(
+    db: Session,
+    *,
+    session_id: str,
+    installation_id: str,
+    ticket: str,
+    channel_binding: str,
+    proof: str,
+    now: Optional[int] = None,
+) -> Tuple[SessionActivation, ConnectionSession, str]:
+    """Activate one participant's side of a session; returns the record.
+
+    ``channel_binding`` is the strict, unpadded base64url wire encoding of a
+    32 byte (SHA-256-sized) transport exporter digest -- never a
+    client-selected address or label.  ``proof`` is a base64 Ed25519
+    signature over the ``session-activation-v1`` canonical message.
+
+    Security properties, in the order they are enforced (all inside the
+    caller's transaction, under the standard lock order):
+
+    1. the wire binding must strict-decode to exactly 32 bytes
+       (:data:`ERR_CHANNEL_BINDING_INVALID`, 400) before any state is read;
+    2. the full grant/host/installation/owner/rekey rechecks run under the
+       grant -> installations -> session lock order, and the session must be
+       ``active`` with a live lease;
+    3. role, both installation ids, both key versions and the verifying
+       public key are derived from the locked rows -- a bearer token or a
+       ticket alone is never treated as key possession;
+    4. the proof must already be the canonical Ed25519 wire spelling
+       (standard base64, padded, 64 raw bytes) before it is even verified
+       (:data:`ERR_ACTIVATION_PROOF_INVALID`, 401), and the Ed25519
+       signature must verify over the canonical message that binds session,
+       both installations, both key versions, this participant's role, the
+       ticket digest and the binding digest;
+    5. an exact replay -- same installation, same recorded ticket digest,
+       same key version and same binding -- is a *nonextending* receipt: it
+       returns the recorded row untouched, spends no second ticket and
+       never moves ``lease_until``.  The replay is still only accepted for a
+       session that is open and whose lease is live, so a receipt can never
+       be used to revive a lapsed session; any other pre-existing row for
+       this role closes the session and fails closed
+       (:data:`ERR_ACTIVATION_CONFLICT`, 409, ``state_changed``);
+    6. a recorded peer activation with a *different* binding closes the
+       session and fails closed (:data:`ERR_ACTIVATION_MISMATCH`, 409,
+       ``state_changed``) -- both participants must agree on the exact same
+       binding;
+    7. the participant's ticket is consumed through
+       :func:`_consume_bound_ticket`, the same atomic single-row
+       ``UPDATE ... WHERE scope AND unused AND unexpired`` that
+       :func:`consume_session_ticket` uses.  The helper is re-entered here
+       *after* this transaction has locked everything and run the full
+       grant/installation/owner/rekey/lease rechecks, so a replayed,
+       expired, revoked or mis-scoped ticket can never activate and the
+       security predicates still live in exactly one place.
+
+    The clock is read **twice** on purpose: a provisional reading selects
+    the rows to lock, and a fresh reading is taken *after* the grant,
+    installation and session locks are held and before any expiry decision
+    or ticket spend.  A request that waited on a lock therefore cannot
+    activate on a lease that lapsed, or spend a ticket that expired, while
+    the locks were queued.
+
+    Refusal codes and messages never contain the ticket, the proof or the
+    binding.  This function never commits; the API handler owns the
+    transaction (and commits ``state_changed`` refusals).
+    """
+
+    try:
+        binding_hex = activation_format.channel_binding_hex(channel_binding)
+    except (ValueError, TypeError) as exc:
+        raise SessionError(
+            ERR_CHANNEL_BINDING_INVALID,
+            "channel binding is not a valid transport digest",
+            http_status=400,
+        ) from exc
+
+    # The proof must be the canonical Ed25519 wire spelling before it is
+    # even fed to the verifier -- lenient spellings (url-safe alphabet,
+    # missing padding, ignored tail bits) never reach signature checking.
+    try:
+        proof = activation_format.canonical_proof(proof)
+    except (ValueError, TypeError) as exc:
+        raise SessionError(
+            ERR_ACTIVATION_PROOF_INVALID,
+            "activation proof is not a canonical signature",
+            http_status=401,
+        ) from exc
+
+    # Provisional reading only selects and orders the rows to lock.  It is
+    # never used for an expiry decision or a ticket spend: those must observe
+    # the clock *after* the locks below are held.
+    provisional = now_seconds() if now is None else int(now)
+    session, role, _grant = _load_session_action(
+        db, session_id=session_id, installation_id=installation_id, now=provisional
+    )
+
+    # Locks are held (grant -> installations -> session).  Re-read the clock so
+    # time that passed while this request queued on those locks can only make
+    # the refusals stricter, never let a lapsed lease activate.
+    stamp = now_seconds() if now is None else int(now)
+    _require_active(db, session, now=stamp)
+
+    # ``_load_session_action`` already locked this row in ascending id order;
+    # ``db.get`` returns the locked row from the identity map.
+    installation = db.get(Installation, installation_id)
+    if installation is None or installation.revoked_at is not None:
+        raise SessionError(
+            ERR_NOT_SESSION_PARTICIPANT,
+            "installation is not a party to this session",
+            http_status=403,
+        )
+
+    key_version = (
+        int(session.host_key_version)
+        if role == TICKET_ROLE_HOST
+        else int(session.client_key_version)
+    )
+    if not isinstance(ticket, str) or not ticket or len(ticket) > 256:
+        raise SessionError(ERR_TICKET_INVALID, "ticket is invalid", http_status=401)
+    ticket_sha256 = hash_ticket_token(ticket)
+    message = activation_format.activation_message(
+        session_id=session.id,
+        role=role,
+        client_installation_id=session.client_installation_id,
+        host_installation_id=session.host_installation_id,
+        client_key_version=int(session.client_key_version),
+        host_key_version=int(session.host_key_version),
+        ticket_sha256=ticket_sha256,
+        channel_binding=binding_hex,
+    )
+    if not sec_identity.verify_signature(
+        str(installation.public_key), sec_identity.message_bytes(message), proof
+    ):
+        raise SessionError(
+            ERR_ACTIVATION_PROOF_INVALID,
+            "activation proof does not match the installation key",
+            http_status=401,
+        )
+
+    existing = get_session_activation(db, session.id, role)
+    if existing is not None:
+        if (
+            existing.installation_id == installation_id
+            and existing.channel_binding == binding_hex
+            and int(existing.key_version) == key_version
+            and existing.ticket_id
+            and ticket_sha256
+            and _ticket_matches(db, existing.ticket_id, ticket_sha256)
+        ):
+            # Idempotent retry: identical scope, binding and ticket.  The
+            # recorded row is returned; no second ticket is spent.
+            return existing, session, role
+        _terminate_session(
+            db,
+            session,
+            now=stamp,
+            state=SESSION_STATE_CLOSED,
+            reason=REASON_ACTIVATION_CONFLICT,
+        )
+        raise SessionError(
+            ERR_ACTIVATION_CONFLICT,
+            "a different activation is already recorded for this role",
+            state_changed=True,
+        )
+
+    peer_role = (
+        TICKET_ROLE_CLIENT if role == TICKET_ROLE_HOST else TICKET_ROLE_HOST
+    )
+    peer = get_session_activation(db, session.id, peer_role)
+    if peer is not None and peer.channel_binding != binding_hex:
+        _terminate_session(
+            db,
+            session,
+            now=stamp,
+            state=SESSION_STATE_CLOSED,
+            reason=REASON_ACTIVATION_MISMATCH,
+        )
+        raise SessionError(
+            ERR_ACTIVATION_MISMATCH,
+            "session participants presented different channel bindings",
+            state_changed=True,
+        )
+
+    # Shared atomic redemption: exactly the same single-row UPDATE as
+    # ``consume_session_ticket``.  The helper only spends the token -- it
+    # never re-locks or re-validates -- which is correct here because this
+    # transaction already holds the grant, both installations and the session
+    # row and has already run every recheck above.  The security predicate
+    # therefore exists once, in one place, for both callers.
+    ticket_row = _consume_bound_ticket(
+        db,
+        token_hash=ticket_sha256,
+        session_id=session.id,
+        installation_id=installation_id,
+        role=role,
+        key_version=key_version,
+        stamp=stamp,
+    )
+
+    activation = SessionActivation(
+        id=new_id(),
+        session_id=session.id,
+        role=role,
+        installation_id=installation_id,
+        key_version=key_version,
+        ticket_id=ticket_row.id,
+        channel_binding=binding_hex,
+        activated_at=stamp,
+    )
+    db.add(activation)
+    db.flush()
+    return activation, session, role
+
+
+def _ticket_matches(db: Session, ticket_id: str, token_hash: str) -> bool:
+    """True when the stored ticket row hashes to the presented digest."""
+
+    row = db.get(SessionTicket, ticket_id)
+    return row is not None and hmac.compare_digest(
+        str(row.token_hash), str(token_hash)
+    )
+
+
+def current_session_for_installation(
+    db: Session, *, installation_id: str, now: Optional[int] = None
+) -> Tuple[Optional[ConnectionSession], Optional[str]]:
+    """The authenticated installation's own open session, or ``(None, None)``.
+
+    Recovery read for a sidecar that lost the offer/accept response or was
+    told to reload its snapshot: it is scoped strictly to the caller's own
+    client *or* host installation -- never a listing, and never another
+    installation's session.  The row passes through the same reader rechecks
+    as ``GET /sessions/{id}`` (grant still live, participant check, honest
+    expiry bookkeeping); a session that no longer passes is reported as "no
+    current session" instead of leaking through the recovery path.
+
+    Unlike the *read* endpoint, recovery is an authorization path: a session
+    whose participant key has been rotated is **not** recoverable.  The
+    reader deliberately skips the rekey recheck so a participant can still
+    read why its session died; here the check runs again and records the
+    ``key_rotated`` closure (rather than raising, so the caller's transaction
+    commits the truth) before reporting "no current session".
+    """
+
+    # No clock reading is taken here: every authorization and expiry decision
+    # happens inside ``authorize_session_reader``, which samples the clock
+    # again *after* taking the locks.  Passing ``now`` through keeps a test
+    # override authoritative without freezing time before the locks.
+    if not installation_id:
+        return None, None
+
+    rows = list_open_sessions_for_client(db, installation_id)
+    if not rows:
+        rows = list_open_sessions_for_host(db, installation_id)
+    if not rows:
+        return None, None
+
+    try:
+        session, role = authorize_session_reader(
+            db,
+            session_id=rows[0].id,
+            installation_id=installation_id,
+            now=now,
+        )
+    except SessionError:
+        # Fail closed: no state change is lost (the reader's raising paths
+        # never carry ``state_changed``) and nothing is disclosed.
+        return None, None
+    if session.closed_at is not None:
+        return None, None
+
+    # Rekey recheck the read path skips.  A rotated key means this session can
+    # never be activated or renewed again, so recovery must report nothing.
+    host_installation = db.get(Installation, session.host_installation_id)
+    client_installation = db.get(Installation, session.client_installation_id)
+    if host_installation is None or client_installation is None:
+        return None, None
+    if int(session.host_key_version) != _key_version(host_installation) or int(
+        session.client_key_version
+    ) != _key_version(client_installation):
+        _terminate_session(
+            db,
+            session,
+            now=now_seconds() if now is None else int(now),
+            state=SESSION_STATE_CLOSED,
+            reason=REASON_KEY_ROTATED,
+        )
+        return None, None
+    return session, role
+
+
+def session_activation_snapshot(db: Session, session_id: str) -> Dict[str, Any]:
+    """Minimal *common* activation state for session reads.
+
+    Booleans and activation timestamps only -- never a channel binding, a
+    ticket id, a digest or any per-side value.  ``both_activated`` records
+    only that both parties' proofs agreed on one binding digest at write
+    time; it is **not** an attestation of the chosen transport, which
+    consumers must verify themselves.
+    """
+
+    rows = db.execute(
+        select(SessionActivation).where(SessionActivation.session_id == session_id)
+    ).scalars()
+    by_role = {row.role: row for row in rows}
+
+    def side(role: str) -> Dict[str, Any]:
+        row = by_role.get(role)
+        return {
+            "activated": row is not None,
+            "activated_at": int(row.activated_at) if row is not None else None,
+        }
+
+    host = side(TICKET_ROLE_HOST)
+    client = side(TICKET_ROLE_CLIENT)
+    return {
+        "host": host,
+        "client": client,
+        "both_activated": bool(host["activated"] and client["activated"]),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -1406,8 +1862,6 @@ def accept_session(
     disable, installation revoke and a rekey are all rechecked first.
     """
 
-    stamp = now_seconds() if now is None else int(now)
-
     existing = get_session(db, session_id)
     if existing is None:
         raise SessionError(ERR_SESSION_NOT_FOUND, "session not found", http_status=404)
@@ -1436,6 +1890,9 @@ def accept_session(
         raise SessionError(
             ERR_SESSION_GRANT_MISMATCH, "session is bound to a different grant"
         )
+    # A request queued on these locks must not accept an offer that expired
+    # while it was waiting.
+    stamp = now_seconds() if now is None else int(now)
     _check_key_versions(db, session, host_installation, client_installation, now=stamp)
 
     if session.state == SESSION_STATE_ACTIVE:
@@ -1499,6 +1956,7 @@ def issue_session_ticket(
     session, role, _grant = _load_session_action(
         db, session_id=session_id, installation_id=installation_id, now=stamp
     )
+    stamp = now_seconds() if now is None else int(now)
     _require_active(db, session, now=stamp)
 
     db.execute(
@@ -1552,6 +2010,9 @@ def renew_session(
     session, _role, _grant = _load_session_action(
         db, session_id=session_id, installation_id=installation_id, now=stamp
     )
+    # Recheck at the authorization point, not at the start of the lock wait.
+    # Otherwise a queued renewal could reopen a lease which had already elapsed.
+    stamp = now_seconds() if now is None else int(now)
     _require_active(db, session, now=stamp)
     session.lease_until = stamp + LEASE_TTL_SECONDS
     db.flush()
@@ -1592,16 +2053,22 @@ def authorize_session_reader(
     Rechecks the grant (a revoked grant denies), but deliberately does **not**
     require a live lease and does not terminate on a rekey: a participant must
     still be able to read why its session closed.
+
+    The clock is sampled twice: once provisionally to order the locks, and
+    again *after* the grant/installation/session locks are held, so the expiry
+    bookkeeping cannot report an offer or lease that lapsed while this request
+    queued on a lock as still open.
     """
 
-    stamp = now_seconds() if now is None else int(now)
+    provisional = now_seconds() if now is None else int(now)
     session, role, _grant = _load_session_action(
         db,
         session_id=session_id,
         installation_id=installation_id,
-        now=stamp,
+        now=provisional,
         recheck_key_versions=False,
     )
+    stamp = now_seconds() if now is None else int(now)
     expire_if_needed(db, session, now=stamp)
     return session, role
 

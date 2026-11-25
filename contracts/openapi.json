@@ -1471,6 +1471,43 @@
         "title": "RefreshIn",
         "type": "object"
       },
+      "SessionActivationRequest": {
+        "additionalProperties": false,
+        "description": "Activation proof for contract ``session-activation-v1``.\n\nRole, installation ids and key versions are *not* accepted here: every\nidentity field is derived from the locked session row, so a request can\nonly ever attest the authenticated installation's own side of one\nsession.  ``channel_binding`` is the strict, unpadded base64url encoding\nof a 32 byte transport exporter digest (the wire form of the binding\ndigest that both participants must share).",
+        "properties": {
+          "channel_binding": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Channel Binding",
+            "type": "string"
+          },
+          "proof": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Proof",
+            "type": "string"
+          },
+          "ticket": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Ticket",
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "ticket",
+          "channel_binding",
+          "proof"
+        ],
+        "title": "SessionActivationRequest",
+        "type": "object"
+      },
       "SessionOfferRequest": {
         "additionalProperties": false,
         "properties": {
@@ -3692,6 +3729,63 @@
         ]
       }
     },
+    "/v1/sessions/current": {
+      "get": {
+        "description": "The authenticated installation's own open session, or null.\n\nRecovery endpoint only: scoped strictly to the caller's own client *or*\nhost installation (never a listing, never another installation's data).\nReturns the authorized open snapshot or null; there is no cross-identity\ninformation in either case.  Registered **before** the parameterized\n``/sessions/{session_id}`` route on purpose.\n\nThe session snapshot and the activation snapshot are built inside the\nsame action as the row recheck, so both describe one locked moment;\n``server_time`` is appended after the commit.",
+        "operationId": "read_current_session_v1_sessions_current_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Read Current Session V1 Sessions Current Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Current Session",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
     "/v1/sessions/{session_id}": {
       "delete": {
         "description": "Either party closes the session.  Idempotent.\n\nClosing stays possible after a revoke: it is the way a sidecar stops even\nwhen the grant it was using is already gone.  Closing a Kanade session never\nremoves the Sunshine native certificate trust (PLAN section 3).",
@@ -3760,7 +3854,7 @@
         ]
       },
       "get": {
-        "description": "Either party reads the authoritative snapshot of a session.",
+        "description": "Either party reads the authoritative snapshot of a session.\n\nSession and activation state are read together inside the one action;\n``server_time`` is appended after the commit.",
         "operationId": "read_session_v1_sessions__session_id__get",
         "parameters": [
           {
@@ -3889,6 +3983,84 @@
           }
         ],
         "summary": "Accept",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/v1/sessions/{session_id}/activate": {
+      "post": {
+        "description": "Activate this installation's side of an accepted session.\n\nContract ``session-activation-v1`` (see\n``contracts/session-activation-v1.md``): the request carries only the\nversion, the caller's single-use ticket, the strict base64url transport\nbinding digest and an Ed25519 proof of installation key possession.  Role\nand every identity field come from the locked session row.  Both\nparticipants must present the exact same binding; a mismatch or a\ncontradictory replay closes the session (fail closed).  The response\ncarries only the session snapshot and the *common* activation state --\nnever the ticket, the proof or the binding.  ``server_time`` is read\nafter the transaction commits so it is never earlier than the state it\naccompanies.\n\nKanade cannot attest which transport produced the digest: consumers must\nindependently enforce the verified channel binding and keep their own\nmonotonic lease deadlines.",
+        "operationId": "activate_v1_sessions__session_id__activate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionActivationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Activate V1 Sessions  Session Id  Activate Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Activate",
         "tags": [
           "sessions"
         ]

@@ -4,10 +4,10 @@ ICE credential and configuration routes live in separate modules.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Dict, Optional
+from typing import Annotated, Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from kanade.api.auth import current_device
@@ -18,11 +18,14 @@ from kanade.persistence.sessions import (
     ControlPlaneError,
     SessionError,
     accept_session,
+    activate_session,
     authorize_session_reader,
     close_session,
+    current_session_for_installation,
     issue_session_ticket,
     offer_session,
     renew_session,
+    session_activation_snapshot,
     session_snapshot,
 )
 
@@ -60,6 +63,38 @@ class SessionTicketRequest(BaseModel):
     #: Reserved: tickets are always minted for the authenticated installation,
     #: never for an arbitrary id supplied by the caller.
     purpose: Optional[str] = Field(default=None, max_length=32)
+
+
+class SessionActivationRequest(BaseModel):
+    """Activation proof for contract ``session-activation-v1``.
+
+    Role, installation ids and key versions are *not* accepted here: every
+    identity field is derived from the locked session row, so a request can
+    only ever attest the authenticated installation's own side of one
+    session.  ``channel_binding`` is the strict, unpadded base64url encoding
+    of a 32 byte transport exporter digest (the wire form of the binding
+    digest that both participants must share).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Strict integer, never coerced: ``true``, ``"1"`` or ``1.0`` are all
+    #: rejected by the exact-type validator below, and only contract version 1
+    #: exists.  ``Literal`` gives the published contract its single allowed
+    #: value (``const: 1``) instead of a bare integer.
+    version: Literal[1]
+    ticket: str = Field(min_length=1, max_length=256)
+    channel_binding: str = Field(min_length=1, max_length=64)
+    proof: str = Field(min_length=1, max_length=128)
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def _version_must_be_a_strict_int(cls, value: Any) -> Any:
+        # ``bool`` is an ``int`` subclass and ``1.0`` compares equal to 1, so
+        # both would slip into ``Literal[1]`` without this exact-type gate.
+        if type(value) is not int or value != 1:
+            raise ValueError("unsupported session activation version")
+        return value
 
 
 def _fail(error: ControlPlaneError) -> HTTPException:
@@ -154,7 +189,47 @@ def create_session(
     return {
         "session": session_snapshot(session),
         "expires_at": session.offered_until,
+        # Read after the commit so a client never anchors a deadline on a
+        # clock reading older than the row it describes.
+        "server_time": sessions_repo.now_seconds(),
     }
+
+
+@router.get("/sessions/current")
+def read_current_session(
+    device: Annotated[Any, Depends(current_device)],
+    db: Annotated[Session, Depends(get_db)],
+) -> Dict[str, Any]:
+    """The authenticated installation's own open session, or null.
+
+    Recovery endpoint only: scoped strictly to the caller's own client *or*
+    host installation (never a listing, never another installation's data).
+    Returns the authorized open snapshot or null; there is no cross-identity
+    information in either case.  Registered **before** the parameterized
+    ``/sessions/{session_id}`` route on purpose.
+
+    The session snapshot and the activation snapshot are built inside the
+    same action as the row recheck, so both describe one locked moment;
+    ``server_time`` is appended after the commit.
+    """
+
+    installation_id = _installation_id(device)
+
+    def action(session_db: Session):
+        session, role = current_session_for_installation(
+            session_db, installation_id=installation_id
+        )
+        if session is None:
+            return {"session": None, "role": None, "activation": None}
+        return {
+            "session": session_snapshot(session),
+            "role": role,
+            "activation": session_activation_snapshot(session_db, session.id),
+        }
+
+    payload = _run(db, action)
+    payload["server_time"] = sessions_repo.now_seconds()
+    return payload
 
 
 @router.get("/sessions/{session_id}")
@@ -163,17 +238,27 @@ def read_session(
     db: Annotated[Session, Depends(get_db)],
     session_id: str = Path(min_length=1, max_length=36),
 ) -> Dict[str, Any]:
-    """Either party reads the authoritative snapshot of a session."""
+    """Either party reads the authoritative snapshot of a session.
+
+    Session and activation state are read together inside the one action;
+    ``server_time`` is appended after the commit.
+    """
 
     installation_id = _installation_id(device)
 
     def action(session_db: Session):
-        return authorize_session_reader(
+        session, role = authorize_session_reader(
             session_db, session_id=session_id, installation_id=installation_id
         )
+        return {
+            "session": session_snapshot(session),
+            "role": role,
+            "activation": session_activation_snapshot(session_db, session.id),
+        }
 
-    session, role = _run(db, action)
-    return {"session": session_snapshot(session), "role": role}
+    payload = _run(db, action)
+    payload["server_time"] = sessions_repo.now_seconds()
+    return payload
 
 
 @router.post("/sessions/{session_id}/accept")
@@ -205,6 +290,7 @@ def accept(
         "ticket": token,
         "role": ticket.role,
         "ticket_expires_at": int(ticket.expires_at),
+        "server_time": sessions_repo.now_seconds(),
     }
 
 
@@ -240,6 +326,54 @@ def mint_ticket(
     }
 
 
+@router.post("/sessions/{session_id}/activate")
+def activate(
+    payload: SessionActivationRequest,
+    device: Annotated[Any, Depends(current_device)],
+    db: Annotated[Session, Depends(get_db)],
+    session_id: str = Path(min_length=1, max_length=36),
+) -> Dict[str, Any]:
+    """Activate this installation's side of an accepted session.
+
+    Contract ``session-activation-v1`` (see
+    ``contracts/session-activation-v1.md``): the request carries only the
+    version, the caller's single-use ticket, the strict base64url transport
+    binding digest and an Ed25519 proof of installation key possession.  Role
+    and every identity field come from the locked session row.  Both
+    participants must present the exact same binding; a mismatch or a
+    contradictory replay closes the session (fail closed).  The response
+    carries only the session snapshot and the *common* activation state --
+    never the ticket, the proof or the binding.  ``server_time`` is read
+    after the transaction commits so it is never earlier than the state it
+    accompanies.
+
+    Kanade cannot attest which transport produced the digest: consumers must
+    independently enforce the verified channel binding and keep their own
+    monotonic lease deadlines.
+    """
+
+    installation_id = _installation_id(device)
+
+    def action(session_db: Session):
+        _activation, session, role = activate_session(
+            session_db,
+            session_id=session_id,
+            installation_id=installation_id,
+            ticket=payload.ticket,
+            channel_binding=payload.channel_binding,
+            proof=payload.proof,
+        )
+        return {
+            "session": session_snapshot(session),
+            "role": role,
+            "activation": session_activation_snapshot(session_db, session.id),
+        }
+
+    payload_out = _run(db, action)
+    payload_out["server_time"] = sessions_repo.now_seconds()
+    return payload_out
+
+
 @router.post("/sessions/{session_id}/renew")
 def renew(
     device: Annotated[Any, Depends(current_device)],
@@ -263,6 +397,7 @@ def renew(
     return {
         "session": session_snapshot(session),
         "lease_until": session.lease_until,
+        "server_time": sessions_repo.now_seconds(),
     }
 
 

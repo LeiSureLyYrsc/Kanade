@@ -1,0 +1,105 @@
+name: REM-2 control-plane and Windows validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rem-2-validation]
+
+permissions:
+  contents: read
+
+jobs:
+  session-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: kanade
+          POSTGRES_DB: kanade_test
+          POSTGRES_PASSWORD: ci-local-postgres-test-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U kanade -d kanade_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --group dev
+      - name: Verify snapshot and exercise new session transactions
+        env:
+          KANADE_TEST_DATABASE_URL: postgresql+psycopg://kanade:ci-local-postgres-test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/kanade_test
+        run: |
+          uv run --no-sync python -B -m pytest -q tests/test_migration.py tests/test_identity.py tests/test_pairing.py tests/test_sessions.py tests/test_session_activation.py tests/test_moonlight_online_http_boundary.py tests/test_events.py tests/test_ice_openapi.py
+
+  windows-lifecycle:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --group dev
+      - name: Exercise host acceptance, activation and lease orchestration
+        run: uv run --no-sync python -B -m pytest -q tests/test_windows_host_session.py tests/test_windows_host_orchestrator.py tests/test_windows_sidecar_process.py tests/test_windows_host_lab.py tests/test_windows_host_lab_foreground.py
+      - name: Exercise Windows lifecycle and socket reservation checks
+        working-directory: agents/windows
+        run: uv run --no-sync python -B -m unittest discover -s tests -t . -v
+
+  windows-sidecar:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: agents/windows/transport
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly -tags=kanade_transport
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: agents/windows/transport/go.sum
+      - name: Verify dependencies and run isolated Windows transport tests
+        shell: pwsh
+        run: |
+          go mod verify
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -count=1 -timeout=3m ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and hash the x64 lab sidecar
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP kanade-rem2-sidecar
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $exe = Join-Path $out kanade-sidecar.exe
+          go build -trimpath -o $exe ./cmd/kanade-sidecar
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or (Get-Item -LiteralPath $exe).Length -eq 0) { throw 'Missing sidecar' }
+          @{
+            source_sha = $env:GITHUB_SHA
+            run_id = $env:GITHUB_RUN_ID
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+            architecture = 'windows-amd64'
+            go = (go version)
+            file = 'kanade-sidecar.exe'
+            sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+            go_sum_sha256 = (Get-FileHash -LiteralPath go.sum -Algorithm SHA256).Hash
+          } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out provenance.json)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kanade-rem2-sidecar-windows-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/kanade-rem2-sidecar/
+          if-no-files-found: error
+          retention-days: 7
