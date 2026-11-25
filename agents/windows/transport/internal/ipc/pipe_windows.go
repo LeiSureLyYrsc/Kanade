@@ -25,6 +25,13 @@ const (
 	// dwOpenMode bits.
 	pipeAccessDuplex      = 0x00000003
 	FlagFirstPipeInstance = 0x00080000
+	// FlagOverlapped makes the pipe handle overlapped-capable. This is a
+	// liveness requirement, not an optimisation: Go's os.NewFile detects the
+	// overlapped handle and moves it to the IOCP, so the blocking read loop
+	// and the controller's writes on the same Conn can proceed concurrently.
+	// On a synchronous handle a pending ReadFile serializes against any
+	// WriteFile on that handle and deadlocks the protocol loop.
+	FlagOverlapped = 0x40000000
 
 	// dwPipeMode bits.
 	pipeTypeByte            = 0x00000000
@@ -35,6 +42,7 @@ const (
 	errPipeConnected      = 535
 	errInvalidHandle      = 6
 	errPipeNotConnected   = 233
+	errIOPending          = 997
 	errorInvalidParameter = 87
 	errAccessDenied       = 5
 
@@ -85,6 +93,8 @@ var (
 	procGetAce                     = modadvapi32.NewProc("GetAce")
 	procConvertSidToStringSidW     = modadvapi32.NewProc("ConvertSidToStringSidW")
 	procConvertStringSDToSDW       = modadvapi32.NewProc("ConvertStringSecurityDescriptorToSecurityDescriptorW")
+	procCreateEventW               = modkernel32.NewProc("CreateEventW")
+	procGetOverlappedResult        = modkernel32.NewProc("GetOverlappedResult")
 )
 
 // securityDescriptor is only used to read the Control flags of a live descriptor.
@@ -197,10 +207,13 @@ func currentUserSIDText() (string, error) {
 // createPipeWithUserDACL creates the pipe with a *protected* DACL that grants
 // FILE_ALL_ACCESS to the current user SID and nothing else.
 //
-// The descriptor is expressed as SDDL (`D:P(A;;FA;;;<sid>)`), which is parsed by
-// the OS into a self-relative descriptor. That avoids hand-building
+// The descriptor is expressed as SDDL (`O:<sid>D:P(A;;FA;;;<sid>)`), which is
+// parsed by the OS into a self-relative descriptor. That avoids hand-building
 // SECURITY_DESCRIPTOR/ACL/ACE structures and the ownership rules that go with
-// them: "P" blocks inherited ACEs, and the single ACE names exactly one SID.
+// them: "O" pins the owner to the same current-user SID (without it Windows
+// defaults the owner to BUILTIN\Administrators on machines where the user is an
+// admin, making the object metadata depend on the token's default owner), "P"
+// blocks inherited ACEs, and the single ACE names exactly one SID.
 // Windows copies the descriptor into the pipe object, so it is freed here.
 func createPipeWithUserDACL(path string, openMode, pipeMode uintptr) (syscall.Handle, string, error) {
 	invalid := syscall.Handle(syscall.InvalidHandle)
@@ -210,7 +223,7 @@ func createPipeWithUserDACL(path string, openMode, pipeMode uintptr) (syscall.Ha
 		return invalid, "", err
 	}
 
-	sddl := "D:P(A;;FA;;;" + sidText + ")"
+	sddl := "O:" + sidText + "D:P(A;;FA;;;" + sidText + ")"
 	sddlPtr, err := syscall.UTF16PtrFromString(sddl)
 	if err != nil {
 		return invalid, "", err
@@ -290,7 +303,7 @@ func Listen(name string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	openMode := uintptr(pipeAccessDuplex | FlagFirstPipeInstance)
+	openMode := uintptr(pipeAccessDuplex | FlagFirstPipeInstance | FlagOverlapped)
 	pipeMode := uintptr(pipeTypeByte | pipeReadmodeByte | pipeWaitMode | FlagRejectRemoteClients)
 	handle, sid, err := createPipeWithUserDACL(path, openMode, pipeMode)
 	if err != nil {
@@ -328,11 +341,12 @@ func (s *Server) PipeMode() uintptr { return s.pipeMode }
 // watcher closes it, so a parent that dies before connecting is detected without
 // waiting out the timeout.
 //
-// Cancellation note: ConnectNamedPipe is a blocking call and Windows does not
-// guarantee that closing the handle from another thread releases it. The caller
-// of an aborted accept must therefore exit the process promptly; process exit is
-// what guarantees the blocked call and its handle are reclaimed. Service.Run does
-// exactly that, and keeps the blocked accept in a goroutine so Run itself returns.
+// Cancellation note: the connect blocks in GetOverlappedResult, and Windows
+// does not guarantee that closing the handle from another thread releases a
+// blocked call. The caller of an aborted accept must therefore exit the
+// process promptly; process exit is what guarantees the blocked call and its
+// handle are reclaimed. Service.Run does exactly that, and keeps the blocked
+// accept in a goroutine so Run itself returns.
 func (s *Server) AcceptWithin(expectedClientPID uint32, timeout time.Duration, abort <-chan struct{}) (*Conn, error) {
 	if expectedClientPID == 0 {
 		return nil, ErrPeerPIDMismatch
@@ -349,24 +363,7 @@ func (s *Server) AcceptWithin(expectedClientPID uint32, timeout time.Duration, a
 	s.beginConnect(handle)
 	go func() {
 		defer s.endConnect()
-		r1, _, callErr := procConnectNamedPipe.Call(uintptr(handle), 0)
-		if r1 != 0 {
-			connected <- connectResult{}
-			return
-		}
-		switch callErr {
-		case syscall.Errno(errPipeConnected):
-			// The client connected between create and connect: success.
-			connected <- connectResult{}
-		case syscall.Errno(errInvalidHandle), syscall.Errno(errPipeNotConnected):
-			connected <- connectResult{ErrAcceptAborted}
-		default:
-			if callErr == syscall.Errno(0) {
-				connected <- connectResult{errors.New("ipc: ConnectNamedPipe failed")}
-				return
-			}
-			connected <- connectResult{pipeError("ConnectNamedPipe", callErr)}
-		}
+		connected <- connectResult{connectNamedPipeOverlapped(handle)}
 	}()
 
 	var timeoutCh <-chan time.Time
@@ -407,6 +404,57 @@ func (s *Server) AcceptWithin(expectedClientPID uint32, timeout time.Duration, a
 		return nil, ErrAcceptTimeout
 	}
 	return newConn(handle, s.path), nil
+}
+
+// connectNamedPipeOverlapped blocks until the single client connects, using
+// the OVERLAPPED form the overlapped handle requires. On ERROR_IO_PENDING the
+// wait is GetOverlappedResult's own blocking wait (bWait=TRUE): that call
+// owns the completion wait, so no separate event wait can be ignored, and the
+// same OVERLAPPED stays alive from submission through completion. The
+// original AcceptWithin select keeps the same ownership rules: an aborted or
+// timed-out accept still abandons the handle and lets process exit reclaim
+// the pending connect.
+func connectNamedPipeOverlapped(handle syscall.Handle) error {
+	event, _, callErr := procCreateEventW.Call(0, 1, 0, 0)
+	if isInvalidHandle(event) {
+		if callErr != syscall.Errno(0) {
+			return pipeError("CreateEventW", callErr)
+		}
+		return errors.New("ipc: CreateEventW failed")
+	}
+	defer syscall.CloseHandle(syscall.Handle(event))
+
+	var ovl syscall.Overlapped
+	ovl.HEvent = syscall.Handle(event)
+	r1, _, callErr := procConnectNamedPipe.Call(uintptr(handle), uintptr(unsafe.Pointer(&ovl)))
+	if r1 != 0 {
+		return nil
+	}
+	switch callErr {
+	case syscall.Errno(errPipeConnected):
+		// The client connected between create and connect: success.
+		return nil
+	case syscall.Errno(errIOPending):
+		// The connect is in flight; block until it completes and collect
+		// the real completion status in one call.
+		var transferred uint32
+		ok, _, resErr := procGetOverlappedResult.Call(uintptr(handle),
+			uintptr(unsafe.Pointer(&ovl)), uintptr(unsafe.Pointer(&transferred)), 1)
+		if ok == 0 {
+			if resErr != syscall.Errno(0) {
+				return pipeError("ConnectNamedPipe", resErr)
+			}
+			return errors.New("ipc: ConnectNamedPipe failed")
+		}
+		return nil
+	case syscall.Errno(errInvalidHandle), syscall.Errno(errPipeNotConnected):
+		return ErrAcceptAborted
+	default:
+		if callErr == syscall.Errno(0) {
+			return errors.New("ipc: ConnectNamedPipe failed")
+		}
+		return pipeError("ConnectNamedPipe", callErr)
+	}
 }
 
 // Accept is AcceptWithin with the standard 15 s window and no abort channel.
@@ -548,6 +596,33 @@ func (c *Conn) ServerPID() (uint32, error) {
 		return 0, ErrPipeDACLInvalid
 	}
 	return namedPipePID(procGetNamedPipeServerProcessID, syscall.Handle(c.file.Fd()))
+}
+
+// ClientPID reports the client process id of the accepted pipe. It runs on the
+// handle this Conn owns, borrowed through os.File.SyscallConn().Control: the
+// File reference (incref + KeepAlive) guarantees the handle cannot be closed or
+// recycled while the kernel query runs, so the PID can never come from a stale
+// or reused handle. The query itself is the same namedPipePID used by Accept,
+// so the invalid-handle and zero-PID refusals cannot drift between the two.
+func (c *Conn) ClientPID() (uint32, error) {
+	if c == nil || c.file == nil {
+		return 0, ErrPeerPIDMismatch
+	}
+	rc, err := c.file.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var pid uint32
+	var queryErr error
+	if err := rc.Control(func(fd uintptr) {
+		pid, queryErr = namedPipePID(procGetNamedPipeClientProcessID, syscall.Handle(fd))
+	}); err != nil {
+		return 0, err
+	}
+	if queryErr != nil {
+		return 0, queryErr
+	}
+	return pid, nil
 }
 
 // ValidateServer refuses a connection whose server is not the expected process.

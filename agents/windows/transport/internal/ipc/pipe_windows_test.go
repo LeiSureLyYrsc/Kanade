@@ -139,6 +139,11 @@ func TestRemoteClientsRejected(t *testing.T) {
 	if server.OpenMode()&FlagFirstPipeInstance == 0 {
 		t.Fatal("FILE_FLAG_FIRST_PIPE_INSTANCE must be set")
 	}
+	if server.OpenMode()&FlagOverlapped == 0 {
+		// Without an overlapped handle a pending read serializes against
+		// writes on the same Conn and the protocol loop deadlocks.
+		t.Fatal("FILE_FLAG_OVERLAPPED must be set so reads and writes can overlap")
+	}
 
 	info, err := server.Info()
 	if err != nil {
@@ -204,8 +209,13 @@ func TestClientPIDIsVerified(t *testing.T) {
 		}
 		defer dialed.conn.Close()
 
-		// The server must see this process; the client must see the same.
-		pid, err := server.ClientPID()
+		// The same kernel query must be refused on the Server after handover
+		// (its liveHandle fails closed), and answered by the Conn that now owns
+		// the handle.
+		if _, err := server.ClientPID(); !errors.Is(err, ErrPeerPIDMismatch) {
+			t.Fatalf("server-side pid query after handover must be refused, got %v", err)
+		}
+		pid, err := conn.ClientPID()
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -5,6 +5,8 @@ package engine
 import (
 	"context"
 	"crypto/tls"
+	"errors"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -72,8 +74,9 @@ type engine struct {
 	// error, and by the endpoint watcher.
 	runCtx context.Context
 	cancel context.CancelCauseFunc
-	// errCh carries the first terminal result of the relay workers.
-	errCh chan error
+	// errCh carries the first terminal result of the relay workers. It is
+	// receive-only: only the relay workers send on it.
+	errCh <-chan error
 	wg    sync.WaitGroup
 }
 
@@ -250,11 +253,19 @@ func (e *engine) handshake(cfg session.Config, id *identity, transport *quic.Tra
 	}
 
 	state := conn.ConnectionState()
-	if state.TLS.Version != tls.VersionTLS13 || state.TLS.NegotiatedProtocol != ALPN || state.Used0RTT {
+	if !state.TLS.HandshakeComplete || state.TLS.Version != tls.VersionTLS13 || state.TLS.NegotiatedProtocol != ALPN || state.Used0RTT {
 		_ = conn.CloseWithError(0, "")
 		return nil, ErrHandshake
 	}
 	if state.TLS.DidResume {
+		_ = conn.CloseWithError(0, "")
+		return nil, ErrHandshake
+	}
+	// The pin hook runs before QUIC marks the handshake complete, so on the
+	// established connection the old predicate is re-asserted here, where
+	// HandshakeComplete is now checked explicitly and the same pinned-key
+	// equality is required.
+	if err := id.verifyPin(state.TLS); err != nil {
 		_ = conn.CloseWithError(0, "")
 		return nil, ErrHandshake
 	}
@@ -491,12 +502,19 @@ func verifyReadyFrame(frame []byte, role session.Role, exporter [ExporterLen]byt
 
 // readFull fills b or reports the first error. It is generic over the QUIC
 // bidirectional and unidirectional receive sides.
+//
+// A QUIC ReceiveStream returns data and io.EOF in the same Read when the FIN
+// arrives with the final bytes, so like io.ReadFull this reports success once
+// the buffer is full, even if that last Read also carried the EOF.
 func readFull(r interface{ Read([]byte) (int, error) }, b []byte) (int, error) {
 	n := 0
 	for n < len(b) {
 		m, err := r.Read(b[n:])
 		n += m
 		if err != nil {
+			if errors.Is(err, io.EOF) && n == len(b) {
+				return n, nil
+			}
 			return n, err
 		}
 		if m == 0 {

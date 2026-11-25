@@ -7,10 +7,11 @@ import (
 	"github.com/LeiSureLyYrsc/Kanade/agents/windows/transport/internal/ipc"
 )
 
-// Link is the parent connection the loops read and write. ipc.Conn satisfies it;
-// tests use an in-memory double.
+// Link is the parent connection the Controller writes to. The read side is
+// driven separately by the Runner over its own io.Reader, so the write path
+// only needs Write and Close. ipc.Conn satisfies it; tests use an in-memory
+// double.
 type Link interface {
-	io.Reader
 	io.Writer
 	io.Closer
 }

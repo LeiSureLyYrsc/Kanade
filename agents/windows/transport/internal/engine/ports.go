@@ -3,6 +3,7 @@ package engine
 import (
 	"net"
 	"net/netip"
+	"syscall"
 
 	"github.com/LeiSureLyYrsc/Kanade/agents/windows/transport/internal/session"
 )
@@ -178,5 +179,5 @@ func sameUDPValue(ua *net.UDPAddr, want netip.AddrPort) bool {
 	if !ok || !ip.Is4() {
 		return false
 	}
-	return netip.AddrPortFrom(ip, uint16(ua.Port())) == want
+	return netip.AddrPortFrom(ip, uint16(ua.Port)) == want
 }

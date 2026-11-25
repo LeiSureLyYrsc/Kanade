@@ -4,6 +4,7 @@ package app
 
 import (
 	"bytes"
+	"io"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -16,6 +17,18 @@ import (
 	"github.com/LeiSureLyYrsc/Kanade/agents/windows/transport/internal/protocol"
 	"github.com/LeiSureLyYrsc/Kanade/agents/windows/transport/internal/session"
 )
+
+// TestLiveParentHelper is not a test: it is the live-but-unrelated process the
+// wrong-parent-PID gate test spawns. It blocks reading its stdin until the
+// parent closes the write end, so it cannot die early the way `cmd /c timeout`
+// can when it is started without a console. In a normal test run (env unset)
+// it simply skips.
+func TestLiveParentHelper(t *testing.T) {
+	if os.Getenv("KANADE_LIVE_PARENT_HELPER") != "1" {
+		t.Skip("helper process for TestServiceRefusesWrongParentPID")
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
 
 // TestServiceEndToEnd drives the whole foreground process in-process against a
 // real named pipe: DACL creation, client PID verification, the parent-exit watch,
@@ -135,14 +148,22 @@ func TestServiceEndToEnd(t *testing.T) {
 // The expected pid is a *live* unrelated process, so this exercises the PID
 // comparison itself rather than the parent-already-gone path.
 func TestServiceRefusesWrongParentPID(t *testing.T) {
-	if _, err := exec.LookPath("cmd.exe"); err != nil {
-		t.Skip("cmd.exe unavailable")
+	// The expected pid is a *live* unrelated process, so this exercises the
+	// PID comparison itself rather than the parent-already-gone path. The
+	// helper is this same test binary blocked on its stdin pipe; the write
+	// end stays open until cleanup, so the helper cannot exit before the
+	// service observes the PID mismatch.
+	other := exec.Command(os.Args[0], "-test.run=^TestLiveParentHelper$")
+	other.Env = append(os.Environ(), "KANADE_LIVE_PARENT_HELPER=1")
+	otherStdin, err := other.StdinPipe()
+	if err != nil {
+		t.Fatalf("helper stdin pipe: %v", err)
 	}
-	other := exec.Command("cmd.exe", "/c", "timeout", "/t", "20", "/nobreak")
 	if err := other.Start(); err != nil {
 		t.Fatalf("start helper: %v", err)
 	}
 	defer func() {
+		_ = otherStdin.Close() // helper sees EOF and exits on its own
 		_ = other.Process.Kill()
 		_ = other.Wait()
 	}()

@@ -482,7 +482,8 @@ func TestGroupCollisionRollsBack(t *testing.T) {
 		}
 		_ = ln.Close()
 	}
-	for _, p := range g.udpPorts()[:2] {
+	udpPorts := g.udpPorts()
+	for _, p := range udpPorts[:2] {
 		pc, err := net.ListenPacket("udp4", net.JoinHostPort(Loopback, itoaTest(p)))
 		if err != nil {
 			t.Fatalf("udp %d leaked: %v", p, err)
@@ -494,8 +495,10 @@ func TestGroupCollisionRollsBack(t *testing.T) {
 // The client never widens the local UDP source of one selector.
 func TestUDPPinNeverWidens(t *testing.T) {
 	var pin udpPin
-	a := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5000}
-	b := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5001}
+	// ReadFromUDP on a udp4 socket reports 4-byte IPs; the pin must see the
+	// same canonical form the kernel delivers.
+	a := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 5000}
+	b := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 5001}
 	c := &net.UDPAddr{IP: net.ParseIP("::1"), Port: 5000}
 	if !pin.allow(a) {
 		t.Fatal("first source refused")

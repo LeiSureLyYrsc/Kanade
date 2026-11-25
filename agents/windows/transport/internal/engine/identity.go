@@ -148,10 +148,13 @@ func (id *identity) clientConfig() *tls.Config {
 
 // verifyPin is the official pin check for this outer QUIC hop.
 //
-// It runs on every completed handshake, including a resumed one, and requires all
-// of:
+// It runs as the TLS VerifyConnection hook on every certificate exchange,
+// including a resumed one. Under QUIC the hook fires *before* the handshake is
+// flagged complete, so HandshakeComplete is deliberately not part of this
+// check: the engine re-runs it on the established connection, where the flag
+// is set, immediately after Dial/Accept (see handshake in channel.go). The
+// hook requires all of:
 //
-//	handshake complete
 //	TLS 1.3 (not 1.2, not a downgrade)
 //	our ALPN selected
 //	not a resumed session, and no 0-RTT
@@ -162,9 +165,6 @@ func (id *identity) clientConfig() *tls.Config {
 // Anything else is refused with one static error that never contains key
 // material.
 func (id *identity) verifyPin(state tls.ConnectionState) error {
-	if !state.HandshakeComplete {
-		return ErrHandshake
-	}
 	if state.Version != tls.VersionTLS13 {
 		return ErrHandshake
 	}

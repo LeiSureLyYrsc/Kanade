@@ -294,6 +294,23 @@ func (h *harness) exit(timeout time.Duration) ExitCode {
 	return -1
 }
 
+// waitForEngineEvent polls the engine event list until name appears, so an
+// assertion about an asynchronously started goroutine does not depend on
+// scheduler timing. It fails the test if the event never arrives.
+func (h *harness) waitForEngineEvent(name string, timeout time.Duration) {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		for _, e := range h.engine.eventList() {
+			if e == name {
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	h.t.Fatalf("engine event %q never arrived: %v", name, h.engine.eventList())
+}
+
 // TestPreparedThenHandshakeThenChannel pins the assigned order, and in particular
 // that the handshake does NOT wait for `authorize`. That is the deadlock fix: the
 // parent needs the exporter before it can activate.
@@ -410,6 +427,10 @@ func TestReadyOnlyAfterAuthorize(t *testing.T) {
 		}
 		return -1
 	}
+	// Serve runs on its own goroutine after the ready frame is sent, so wait
+	// for its first event instead of racing its scheduling.
+	h.waitForEngineEvent("serve", 2*time.Second)
+	events = h.engine.eventList()
 	exporterAt, readyAt, serveAt := index("exporter"), index("ready"), index("serve")
 	if exporterAt < 0 || readyAt < 0 || serveAt < 0 {
 		t.Fatalf("missing engine events: %v", events)

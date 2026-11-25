@@ -399,6 +399,7 @@ def normalize_api_base_url(raw: str) -> str:
 # --------------------------------------------------------------------------- #
 
 _CRYPTPROTECT_UI_FORBIDDEN = 0x01
+_OWNER_SECURITY_INFORMATION = 0x00000001
 _DACL_SECURITY_INFORMATION = 0x00000004
 _ACL_REVISION = 2
 _FILE_ALL_ACCESS = 0x001F01FF
@@ -499,6 +500,12 @@ class _Win32:
             wintypes.BOOL,
         ]
         advapi32.SetSecurityDescriptorDacl.restype = wintypes.BOOL
+        advapi32.SetSecurityDescriptorOwner.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.BOOL,
+        ]
+        advapi32.SetSecurityDescriptorOwner.restype = wintypes.BOOL
         advapi32.SetFileSecurityW.argtypes = [
             wintypes.LPCWSTR,
             wintypes.DWORD,
@@ -632,6 +639,49 @@ class _Win32:
             cls.kernel32.CloseHandle(token)
 
     @classmethod
+    def _set_owner_and_dacl(cls, path: Path, descriptor_ptr: object, sid: object, acl: object) -> None:
+        """Apply the private DACL and make the current user the owner.
+
+        The owner is rewritten in the same hardening step: on a machine where
+        the process token carries the Administrators group enabled (a CI
+        runner running as the built-in Administrator, for example), a file or
+        directory this process just created is *owned* by
+        ``BUILTIN\\Administrators`` under Windows default-owner policy even
+        though the current user wrote it.  ``has_private_file_acl`` requires
+        the owner to be the current user, so a DACL-only rewrite is not
+        enough.
+
+        The DACL is written first: the caller always has ``WRITE_DAC``
+        implicitly as the current owner, and the freshly installed DACL
+        grants the current user ``FILE_ALL_ACCESS`` (including
+        ``WRITE_OWNER``), which the owner rewrite then relies on.  Taking
+        ownership of an object for oneself needs ``WRITE_OWNER`` access only,
+        not a privilege.
+        """
+
+        ctypes = cls.ctypes
+        if not cls.advapi32.SetSecurityDescriptorDacl(descriptor_ptr, True, acl, False):
+            raise StoreError(
+                f"SetSecurityDescriptorDacl failed (win32 error {ctypes.get_last_error()})"
+            )
+        if not cls.advapi32.SetFileSecurityW(
+            str(path), _DACL_SECURITY_INFORMATION, descriptor_ptr
+        ):
+            raise StoreError(
+                f"SetFileSecurityW(DACL) failed (win32 error {ctypes.get_last_error()})"
+            )
+        if not cls.advapi32.SetSecurityDescriptorOwner(descriptor_ptr, sid, False):
+            raise StoreError(
+                f"SetSecurityDescriptorOwner failed (win32 error {ctypes.get_last_error()})"
+            )
+        if not cls.advapi32.SetFileSecurityW(
+            str(path), _OWNER_SECURITY_INFORMATION, descriptor_ptr
+        ):
+            raise StoreError(
+                f"SetFileSecurityW(owner) failed (win32 error {ctypes.get_last_error()})"
+            )
+
+    @classmethod
     def restrict_directory_to_current_user(cls, path: Path) -> None:
         """Give a directory **this process just created** a current-user-only DACL.
 
@@ -668,16 +718,7 @@ class _Win32:
                 "InitializeSecurityDescriptor failed (win32 error "
                 f"{ctypes.get_last_error()})"
             )
-        if not cls.advapi32.SetSecurityDescriptorDacl(descriptor_ptr, True, acl, False):
-            raise StoreError(
-                f"SetSecurityDescriptorDacl failed (win32 error {ctypes.get_last_error()})"
-            )
-        if not cls.advapi32.SetFileSecurityW(
-            str(path), _DACL_SECURITY_INFORMATION, descriptor_ptr
-        ):
-            raise StoreError(
-                f"SetFileSecurityW failed (win32 error {ctypes.get_last_error()})"
-            )
+        cls._set_owner_and_dacl(path, descriptor_ptr, sid, acl)
 
     @classmethod
     def restrict_file_to_current_user(cls, path: Path) -> None:
@@ -688,6 +729,11 @@ class _Win32:
         the volume root), so this only ever touches the single file the companion
         itself just created.  No inheritance flags are set: the file is the only
         thing being protected, and nothing else should inherit from it.
+
+        Ownership is also transferred to the current user: on a token whose
+        Administrators group is enabled, Windows default-owner policy assigns
+        new objects to ``BUILTIN\\Administrators``, and ``has_private_file_acl``
+        requires the owner to be the current user.  See :meth:`_set_owner_and_dacl`.
         """
 
         ctypes = cls.ctypes
@@ -714,16 +760,7 @@ class _Win32:
                 "InitializeSecurityDescriptor failed (win32 error "
                 f"{ctypes.get_last_error()})"
             )
-        if not cls.advapi32.SetSecurityDescriptorDacl(descriptor_ptr, True, acl, False):
-            raise StoreError(
-                f"SetSecurityDescriptorDacl failed (win32 error {ctypes.get_last_error()})"
-            )
-        if not cls.advapi32.SetFileSecurityW(
-            str(path), _DACL_SECURITY_INFORMATION, descriptor_ptr
-        ):
-            raise StoreError(
-                f"SetFileSecurityW failed (win32 error {ctypes.get_last_error()})"
-            )
+        cls._set_owner_and_dacl(path, descriptor_ptr, sid, acl)
 
 
 def dpapi_available() -> bool:

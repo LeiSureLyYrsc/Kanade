@@ -229,9 +229,11 @@ func TestReassemblerDuplicateDoesNotRefreshTTL(t *testing.T) {
 	if _, done, _ := r.Push(f0); done {
 		t.Fatal("completed early")
 	}
-	// Hammer duplicates right up to the original deadline.
+	// Hammer duplicates right up to the original deadline: ten steps of one
+	// tenth of the TTL each land exactly on it, and a duplicate at the deadline
+	// is still inside the window (expiry is strictly past the TTL).
 	for i := 0; i < 10; i++ {
-		now = now.Add(ReassemblyTTL/11 - time.Millisecond)
+		now = now.Add(ReassemblyTTL / 10)
 		if _, done, _ := r.Push(f0); done {
 			t.Fatal("duplicate completed the message")
 		}
@@ -304,7 +306,7 @@ func TestGroupValidation(t *testing.T) {
 	if err := (group{base: PortHTTP}).validate(); err != nil {
 		t.Fatalf("canonical group refused: %v", err)
 	}
-	for _, bad := range []uint16{0, 1, 80, 1000, 47990, 48001, 65000} {
+	for _, bad := range []uint16{0, 1, 80, 1000, 47990, 48001, 65520} {
 		if err := (group{base: bad}).validate(); err == nil {
 			t.Fatalf("accepted base %d", bad)
 		}

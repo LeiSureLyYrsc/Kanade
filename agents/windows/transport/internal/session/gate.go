@@ -56,8 +56,14 @@ func (g *Gate) Arm(deadline uint64) error {
 func (g *Gate) Renew(deadline uint64) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.armed || g.expired {
+	if !g.armed {
 		return ErrGateUnarmed
+	}
+	if g.expired {
+		// Expiry is terminal: a renewal of a latched-expired gate must report
+		// the lease state, never an ordering problem, so callers cannot
+		// mistake it for a pre-authorization renew.
+		return ErrLeaseExpired
 	}
 	now := g.clock.Ticks()
 	if now >= g.deadline {
