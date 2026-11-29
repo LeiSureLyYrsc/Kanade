@@ -69,6 +69,7 @@ import os
 import re
 import stat
 import sys
+import threading
 import time
 import uuid
 from contextlib import ExitStack, contextmanager
@@ -1390,12 +1391,10 @@ def open_control_plane(manifest: LabManifest) -> tuple[object, object]:
     from .companion import (
         CompanionError,
         IdentityStore,
-        ReauthRequired,
         StatePathError,
         StoreError,
         dpapi_available,
     )
-    from .windows_host_session import HostSessionControlApi
 
     if not dpapi_available():  # pragma: no cover - Windows only
         raise LabRefused("identity_dpapi_unavailable")
@@ -1412,6 +1411,13 @@ def open_control_plane(manifest: LabManifest) -> tuple[object, object]:
         raise LabRefused("identity_not_sealed", exc.__class__.__name__) from exc
     except CompanionError as exc:
         raise LabRefused("identity_unreadable", exc.__class__.__name__) from exc
+
+    return envelope, _login_control(manifest, envelope)
+
+
+def _login_control(manifest, envelope):
+    from .companion import CompanionError, ReauthRequired
+    from .windows_host_session import HostSessionControlApi
 
     try:
         client = HostSessionControlApi(manifest.api_url, ca_bundle=manifest.ca_bundle)
@@ -1438,7 +1444,7 @@ def open_control_plane(manifest: LabManifest) -> tuple[object, object]:
     except CompanionError as exc:
         client.close()
         raise LabRefused("control_plane_unavailable", exc.__class__.__name__) from exc
-    return envelope, client
+    return client
 
 
 def open_sidecar(
@@ -1598,6 +1604,50 @@ def run_host_session(
         return 130
 
 
+_PRESENCE_INTERVAL = 30.0
+
+
+def _active_presence(manifest, envelope, first_due, stamp, stop):
+    """Presence only: never share rotating credentials or wait on the lease loop."""
+    from .companion import CompanionError, KanadeTransportError
+
+    client = None
+    due = first_due
+    try:
+        while not stop.wait(max(0.0, due - stamp())):
+            try:
+                if client is None:
+                    # The login helper sends the first heartbeat itself.
+                    client = _login_control(manifest, envelope)
+                else:
+                    client.heartbeat()
+            except KanadeTransportError:
+                pass  # Retry on cadence, using the same authentication session.
+            except (CompanionError, LabRefused):
+                if client is not None:
+                    client.close()
+                    client = None
+            due = stamp() + _PRESENCE_INTERVAL
+    finally:
+        if client is not None:
+            client.close()
+
+
+@contextmanager
+def _presence_during_run(manifest, envelope, first_due, stamp):
+    stop = threading.Event()
+    worker = threading.Thread(
+        target=_active_presence, args=(manifest, envelope, first_due, stamp, stop)
+    )
+    worker.start()
+    try:
+        yield
+    finally:
+        # HostLabRun has already released the child before we wait for I/O.
+        stop.set()
+        worker.join()
+
+
 def _run_owned_host(manifest, provenance, out, clock, sleep, loop_options) -> int:
 
     from .companion import KanadeApiError, KanadeTransportError
@@ -1613,12 +1663,12 @@ def _run_owned_host(manifest, provenance, out, clock, sleep, loop_options) -> in
         return 5
 
     try:
-        heartbeat_at = stamp() + 30
+        heartbeat_at = stamp() + _PRESENCE_INTERVAL
         while True:
             provenance.status()
             if stamp() >= heartbeat_at:
                 control.heartbeat()
-                heartbeat_at = stamp() + 30
+                heartbeat_at = stamp() + _PRESENCE_INTERVAL
             try:
                 state = control.read_current_state()
             except NoCurrentSession:
@@ -1647,7 +1697,8 @@ def _run_owned_host(manifest, provenance, out, clock, sleep, loop_options) -> in
             **loop_options,
         )
         try:
-            final = run.run(session_id, run_id=run_id, clock=stamp, sleep=pace)
+            with _presence_during_run(manifest, envelope, heartbeat_at, stamp):
+                final = run.run(session_id, run_id=run_id, clock=stamp, sleep=pace)
         except (OfferRefused, HostRunFailed) as exc:
             _say(out, f"refused: {getattr(exc, 'code', None) or 'run_failed'}")
             return 5

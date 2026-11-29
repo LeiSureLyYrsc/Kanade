@@ -53,6 +53,62 @@ pytestmark = pytest.mark.skipif(
 ROOT = r"D:\tmp\opencode-temp\rem2-tests"
 REAL_PYTHON = getattr(sys, "_base_executable", sys.executable)
 
+
+def test_active_presence_carries_due_time_and_retries_without_lease_calls(monkeypatch):
+    from kanade.companion import KanadeTransportError
+
+    now = 25.0
+    events = []
+
+    class Stop:
+        def wait(self, delay):
+            nonlocal now
+            now += delay
+            return now > 90
+
+    class PresenceOnly:
+        def heartbeat(self):
+            events.append(("heartbeat", now))
+            if now == 60:
+                raise KanadeTransportError("offline")
+
+        def close(self):
+            events.append(("close", now))
+
+    def login(manifest, envelope):
+        events.append(("login+heartbeat", now))
+        return PresenceOnly()
+
+    monkeypatch.setattr(lab, "_login_control", login)
+    lab._active_presence(None, None, 30, lambda: now, Stop())
+    assert events == [("login+heartbeat", 30), ("heartbeat", 60),
+                      ("heartbeat", 90), ("close", 120)]
+
+
+def test_active_presence_io_does_not_block_supervision(monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    owner = []
+
+    class Client:
+        def close(self):
+            owner.append(threading.get_ident())
+
+    def login(manifest, envelope):
+        owner.append(threading.get_ident())
+        started.set()
+        assert release.wait(3)
+        return Client()
+
+    monkeypatch.setattr(lab, "_login_control", login)
+    with lab._presence_during_run(None, None, 0, time.monotonic):
+        try:
+            assert started.wait(3)
+            assert owner != [threading.get_ident()]
+        finally:
+            release.set()
+    assert len(owner) == 2 and owner[0] == owner[1]
+
 SESSION_ID = str(uuid.UUID(int=0x11111111111141118111111111111111))
 CLIENT_INSTALLATION = str(uuid.UUID(int=0x22222222222242228222222222222222))
 HOST_INSTALLATION = str(uuid.UUID(int=0x33333333333343338333333333333333))

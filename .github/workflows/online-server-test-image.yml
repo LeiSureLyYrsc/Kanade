@@ -1,0 +1,52 @@
+name: Online test server image (no registry push)
+
+on:
+  push:
+    branches: [feat/kanade-account-roles]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      KANADE_DOMAIN: localhost
+      KANADE_TEST_IMAGE: kanade-online-test:${{ github.sha }}
+      COMPOSE_FILE: docker-compose.yml:deploy/compose.online-test.yml
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build this revision and exercise the server behind HTTPS
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$KANADE_TEST_IMAGE" .
+          docker run --rm "$KANADE_TEST_IMAGE" migrate show 0004_owner_roles
+          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          export KANADE_SECRET="$(openssl rand -hex 32)"
+          export KANADE_DATABASE_URL="postgresql+psycopg://kanade:$POSTGRES_PASSWORD@db:5432/kanade"
+          for svc in migrate app; do
+            test "$(docker compose config --format json | jq -r --arg s "$svc" '.services[$s].image')" = "$KANADE_TEST_IMAGE"
+          done
+          bash scripts/ci/smoke-compose.sh
+      - name: Export image and matching deployment inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/online-server"; mkdir -p "$out/deploy" "$out/docs" "$out/scripts/lab"
+          cp docker-compose.yml "$out/"; cp deploy/{Caddyfile,compose.online-test.yml} "$out/deploy/"
+          cp docs/{online-mode-test.zh.md,online-lab-inputs.md,deployment.md,account-roles.md,companion.md,m2a-rem2-sidecar-ipc.md,m2a-windows-acceptance.md} "$out/docs/"
+          cp scripts/lab/check_inputs.py "$out/scripts/lab/"
+          cd "$out"; docker save "$KANADE_TEST_IMAGE" | gzip -1 > kanade-image.tar.gz
+          printf '%s\n' "$KANADE_TEST_IMAGE" > IMAGE_TAG
+          docker image inspect --format '{{.Id}}' "$KANADE_TEST_IMAGE" > IMAGE_ID
+          sha256sum kanade-image.tar.gz docker-compose.yml deploy/* IMAGE_TAG IMAGE_ID > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kanade-online-server-linux-amd64-${{ github.sha }}
+          path: ${{ runner.temp }}/online-server/
+          if-no-files-found: error

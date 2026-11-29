@@ -1,0 +1,9 @@
+# Apply after docker-compose.yml. Use a locally verified test image, not :latest.
+# No change to networks, ports, secrets or service permissions.
+services:
+  app:
+    image: ${KANADE_TEST_IMAGE:?set the exact tested Kanade image reference}
+    pull_policy: never
+  migrate:
+    image: ${KANADE_TEST_IMAGE:?set the exact tested Kanade image reference}
+    pull_policy: never

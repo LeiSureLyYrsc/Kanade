@@ -1,0 +1,34 @@
+# 在线模式：服务器、串流主机和客户端分别做什么
+
+**Kanade 是独立部署的 HTTPS 服务。** 它处理账号、设备目录、连接授权和会话租约。Sunshine 主机和 Moonlight 客户端分别作为设备连接到它。不要在 Sunshine 主机上为此安装 Kanade 服务器、PostgreSQL 或反向代理，也不要把 Sunshine 管理端口开放到公网。
+
+| 位置 | 运行什么 | 测试成功时能看到什么 |
+|---|---|---|
+| 服务器 | Kanade API、数据库、HTTPS 反向代理 | 浏览器能用普通测试账号登录 `/account`；普通用户不能访问管理台。 |
+| Windows 串流主机 | Sunshine Core；主机连接器 `kanade.companion` | 在连接器登记主机后得到设备码；能看到另一个账号发来的申请。该程序不是服务端，也不传输音视频。 |
+| Moonlight 客户机 | 带「在线设备」入口的 Moonlight | 用客户端账号登录同一服务，提交设备码经主机同意后，设备出现在在线列表。 |
+
+## 先测登录、主机登记和跨账号授权
+
+1. **服务器**：使用匹配本次测试的源代码或已核对的镜像，不要用未经核对的 `:latest`。在独立的测试部署上按 [部署说明](deployment.md) 准备域名、证书和独立的数据库。若用 Docker Compose，从同一版本的源代码根目录使用 `-f docker-compose.yml -f deploy/compose.online-test.yml`；在私有 `--env-file` 中设置 `KANADE_TEST_IMAGE` 指向**已经在该服务器装载或构建并核对**的测试镜像。该覆盖文件使 `app` 和 `migrate` 使用同一镜像，未设置则报错；它不会构建或下载镜像。Python wheel 不是容器镜像。先用 `docker compose … config --images` 核对，再启动测试部署。确认迁移到 `0004_owner_roles`，按 [账号角色说明](account-roles.md) 创建 Owner 和两个普通测试账号。不要对生产数据库试迁移。
+2. **Sunshine 主机**：在 Core Web 面板的「在线模式」保存相同的 HTTPS 服务地址，例如 `https://kanade.example.com:8443`。使用受信任的证书和域名；不要填写 `/account`、`/v1` 或 Sunshine 的管理地址。登录网页只验证人的账号，**不等于主机已登记**。
+3. 在这台 Windows 主机的 Python 3.12 虚拟环境中安装同一测试版本的 Kanade wheel 与依赖，仅运行其主机连接器。使用自己的 Windows 用户运行，不要启动 ASGI 服务或迁移数据库：
+
+   ```powershell
+   python -m kanade.companion --foundation-config 'D:\实际的配置目录\sunshine.conf'
+   ```
+
+   传入正在配置的那一份 Core 配置。按提示使用主机测试账号登记，记下设备码并保持连接器运行；设备身份受当前 Windows 用户的 DPAPI 保护，当前实验版的状态目录必须位于本地 D 盘。若不用 Core 保存的设置，可改用 `--api-url https://kanade.example.com:8443`，二者不能组合。私有 CA 的配置见 [连接器说明](companion.md)。
+4. **Moonlight 客户机**：在「在线设备」用另一个普通账号登录同一地址，输入主机设备码，选择由主机确认。在主机连接器中核对申请者并批准。**通过条件**：批准前看不到该主机，批准后能看到该授权；用一个没有授权的账号登录不会得到该设备。核心面板中没有可信状态时应显示「未报告」，不要据此判断公网连通或串流成功。
+
+## 再测音视频（独立的双机实验）
+
+如果拿到 CI 的 `kanade-online-server-linux-amd64-…`，这是服务器的镜像归档，不是 Windows 主机连接器。在测试服务器解压后，先运行 `sha256sum -c SHA256SUMS` 和 `docker load -i kanade-image.tar.gz`，再比较 `docker image inspect --format '{{.Id}}' "$(cat IMAGE_TAG)"` 与 `IMAGE_ID`；将 `IMAGE_TAG` 的值填入上述私有环境文件。Windows 主机使用同一源码提交的 Python wheel；两台 Windows 机器使用同一份有来源记录的带标签侧车。不要用旧 `:latest` 代替。
+
+上面的控制面检查不要求物理主机之间能直接串流；**实际串流要求额外条件**。当前 Windows 实验路径使用两台获准的机器、两端匹配的带 `kanade_transport` 标签的侧车、固定可直达的外层端点，以及经核对的主机／客户端实验清单，并非已验收的公网自动穿透方案。
+
+- 主机的 `python -m kanade.windows_host_lab --config <主机清单>` 会启动并监管**独立的便携 Core**，不是接管正在使用的 Sunshine 服务。保留日常配置不变。实验配置只允许规定的七项（包括环回绑定、强制 LAN 加密和 `system_tray = disabled`）；**不能把含 `kanade_enabled` 的日常配置直接当实验配置**。若端口已占用，换用空闲的隔离测试机，不要强停生产服务。这种刻意隔离的实验模式没有托盘，正常桌面服务的托盘应另外验证。
+- 客户机使用 `--kanade-lab-config <客户端清单>` 启动 Moonlight GUI，从已授权的在线设备发起连接。客户端清单与主机清单的格式不同。核对侧车和便携 Core 的哈希、对端的安装身份和公钥、相互对应的端点。不要在 Moonlight 手动添加环回地址来替代在线路径，也不要将原生管理端口映射进隧道。
+- 首次原生配对时，**在对应实验 Core 的本机 PIN 页面输入 Moonlight 显示的 PIN**。随后分别确认应用列表、视频、声音、输入、续租和撤销后的断开。主机登记成功、网页登录成功或一项自动化测试通过，都不能代替这些观察。
+
+先按[清单离线预检](online-lab-inputs.md)核对两侧的公开标识、地址和制品指纹；主机清单字段见 [Windows 主机实验协议](m2a-rem2-sidecar-ipc.md#foreground-lab-cli)。双机前提、已知限制和记录模板见 [验收单](m2a-windows-acceptance.md)。不要把密码、设备令牌、PIN 或私钥写入验收记录。
