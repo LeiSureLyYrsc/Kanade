@@ -13,7 +13,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      KANADE_DOMAIN: localhost
       KANADE_TEST_IMAGE: kanade-online-test:${{ github.sha }}
       COMPOSE_FILE: docker-compose.yml:deploy/compose.online-test.yml
     steps:
@@ -37,10 +36,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/online-server"; mkdir -p "$out/deploy" "$out/docs" "$out/scripts/lab"
-          cp docker-compose.yml "$out/"; cp deploy/{Caddyfile,compose.online-test.yml} "$out/deploy/"
-          cp docs/{online-mode-test.zh.md,online-lab-inputs.md,deployment.md,account-roles.md,companion.md,m2a-rem2-sidecar-ipc.md,m2a-windows-acceptance.md} "$out/docs/"
-          cp scripts/lab/check_inputs.py "$out/scripts/lab/"
+          out="$RUNNER_TEMP/online-server"
+          bash scripts/ci/collect-deployment.sh "$out"
           cd "$out"; docker save "$KANADE_TEST_IMAGE" | gzip -1 > kanade-image.tar.gz
           printf '%s\n' "$KANADE_TEST_IMAGE" > IMAGE_TAG
           docker image inspect --format '{{.Id}}' "$KANADE_TEST_IMAGE" > IMAGE_ID

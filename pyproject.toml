@@ -19,6 +19,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/kanade"]
 
+[tool.hatch.build.targets.sdist]
+exclude = ["/scripts/ci/Caddyfile"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra -p no:cacheprovider"

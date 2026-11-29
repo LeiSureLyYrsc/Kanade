@@ -1,9 +1,8 @@
-# Apply after docker-compose.yml. Use a locally verified test image, not :latest.
-# No change to networks, ports, secrets or service permissions.
+# 叠加在 docker-compose.yml 之后；应用与迁移仅使用本地已验证镜像，不更改网络和端口。
 services:
   app:
-    image: ${KANADE_TEST_IMAGE:?set the exact tested Kanade image reference}
+    image: ${KANADE_TEST_IMAGE:?请设置已验证的 Kanade 测试镜像引用}
     pull_policy: never
   migrate:
-    image: ${KANADE_TEST_IMAGE:?set the exact tested Kanade image reference}
+    image: ${KANADE_TEST_IMAGE:?请设置已验证的 Kanade 测试镜像引用}
     pull_policy: never

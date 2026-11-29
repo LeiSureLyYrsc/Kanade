@@ -1,70 +1,77 @@
-# Kanade · M1 登录与设备授权
+# Kanade：管理串流账号和设备的服务端
 
-Kanade 管理 **谁、从哪一台客户端、可以向哪台主机申请连接**。首次串流的四位 PIN 仍在 Foundation 原生面板人工确认。
+如果你想让朋友从 Moonlight 连接你的一台 Sunshine 主机，Kanade 负责两件事：认出朋友的账号，记住你允许他连接哪台主机。**游戏仍在 Sunshine 那台电脑上运行，画面由 Moonlight 接收。** 只在家里用局域网串流，不必安装 Kanade。
 
-| 状态 | 依据 | 撤销之后 |
-|---|---|---|
-| 已添加到 Kanade | 主机、用户、客户端安装三者绑定的有效 grant | 无法新建或续租该授权的会话 |
-| 当前连接已授权 | 主机已接受且未过期的控制面租约（90 秒） | 服务端关闭会话；M1 不存在实际媒体连接 |
-| 已与 Sunshine 配对 | Moonlight / Sunshine 验证过的原生证书 | Kanade 不知道此状态，也不会删除证书；原生信任在 Foundation 管理 |
+| 装在哪里 | 装什么 |
+|---|---|
+| 有域名的服务器 | **Kanade** 和数据库。用你已有的反向代理提供 HTTPS。 |
+| 运行游戏的 Windows 电脑 | **Sunshine**。要登记为在线主机，再运行[主机连接器](docs/companion.md)。它是连接远程 Kanade 的小程序，不是让你在游戏电脑上再部署一套服务器。 |
+| 看画面、操作游戏的设备 | 带「在线设备」入口的 **Moonlight**。填写和主机相同的 Kanade 服务地址。 |
 
-## 本机启动
+## 在服务器上部署
 
-**当前宿主的受限 Python / uv 加载失败，Windows 门禁应阻止启动。** 在可用的隔离环境中运行服务和测试请看 [专用构建机 / D 盘 VM 的命令](docs/isolated-run.md)。下方 Windows 命令仅适用于门禁真正通过的环境。
+默认 [Compose 文件](docker-compose.yml) 只有三个服务：`db` 存数据，`migrate` 更新数据库结构，`app` 提供 API 和网页。**不带反向代理、不申请证书、不占用 80/443，也不把数据库端口映射出来。**
 
-需要 Python 3.12、uv、PostgreSQL，以及可创建表的专用数据库角色。Windows 工作区约定为 `D:\Github\RemoteAPP`。本机执行前使用 [D 盘启动入口](scripts/windows/README.md)；**门禁非零即停止**。数据库应已经运行在能证明数据、临时文件、WAL 和日志均不写宿主 C 盘的环境中，或使用独立构建机上的 PostgreSQL。不要在当前宿主运行 PostgreSQL 安装器。
+1. 安装 Docker 和 Compose，按[部署说明](docs/deployment.md#env)准备 `/secure/kanade.env`。首次部署要自己生成数据库密码和 Kanade 密钥；不要把这个文件提交到 Git。
+2. 在 `docker-compose.yml` 所在目录运行：
 
-从工作区根目录打开独立 PowerShell；以下环境变量只在此进程有效：
+   ```sh
+   docker compose --env-file /secure/kanade.env config --quiet
+   docker compose --env-file /secure/kanade.env up -d
+   docker compose --env-file /secure/kanade.env ps -a
+   ```
 
-```powershell
-Set-Location D:\Github\RemoteAPP
-$w = 'D:\Github\RemoteAPP\Kanade\scripts\windows'
-& "$w\Initialize-KanadeDDrive.ps1"
-& "$w\Test-KanadeDDiskPreflight.ps1"
-if ($LASTEXITCODE) { throw 'D 盘门禁未通过' }
-$run = "$w\Invoke-KanadeTarget.ps1"
-& $run sync
-if ($LASTEXITCODE) { throw '依赖同步失败' }
+   `db` 和 `app` 应为 `healthy`。**`migrate` 显示 `Exited (0)` 是正常的**：数据库升级完就退出了。
+3. 在**已有的反向代理**里，把你的域名（例如 `https://kanade.example.com`）转到 `http://127.0.0.1:8000`。这是代理和 Docker 在同一台宿主机时的地址；如果代理也跑在容器里，`127.0.0.1` 指向代理自己，请看[容器代理的接法](docs/deployment.md#proxy)。
+4. 在服务器终端创建第一个 **Owner**。没有默认账号或密码：
 
-# 替换为专用数据库的连接串；凭据不要写入仓库。
-$env:KANADE_DATABASE_URL = 'postgresql+psycopg://kanade@127.0.0.1:5432/kanade'
-# 首次开发启动生成索引密钥；以后从秘密存储加载同一值，换值会使旧设备码无法查找。
-$bytes = New-Object byte[] 32
-$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-$env:KANADE_SECRET = [Convert]::ToBase64String($bytes)
-& $run alembic
-if ($LASTEXITCODE) { throw '迁移失败' }
-& $run cli -ExtraArgs @('user','create','--login','host-owner')
-& $run cli -ExtraArgs @('user','create','--login','viewer')
-& $run serve
+   ```sh
+   docker compose --env-file /secure/kanade.env exec app python -m kanade.cli init-admin
+   ```
+
+   然后用浏览器打开 `https://你的域名/account`。Owner 可以创建管理员，管理员可以创建普通用户；这三种身份都不会自动获得别人电脑的连接权。旧安装已存在管理员的，按[账号升级说明](docs/account-roles.md)指定 Owner，不用重建账号。
+
+## STUN / TURN：用第三方，还是自己搭？
+
+**STUN 帮两台电脑找到彼此可能用得上的公网地址，不转发画面；TURN 在直连不通时提供中继，会消耗带宽。** 它们都不是网站的 HTTPS 反向代理。Kanade 只把节点地址和临时凭证发给已授权的设备，不替你运行中继。只测账号、登记和授权，不必开 TURN。
+
+用 Owner 或 Admin 访问 **Kanade 的 `/admin/ice`** 配置，别填进 Sunshine 的局域网设置。新安装默认启用 STUN、关闭 TURN Relay；选了提供商也不会自动开启中继。
+
+| 你想怎么用 | 怎么配 |
+|---|---|
+| **只用第三方 STUN** | 可用默认的 `stun:stun.cloudflare.com:3478`。换服务时，在「STUN / TURN 节点」新增提供商给的 `stun:` 或 `stuns:` 地址并启用。保持 Relay 关闭；不需要 TURN 密钥，也不能保证所有网络都能直连。 |
+| **用第三方 TURN，不运维中继服务器** | 当前内置了 **Cloudflare Realtime TURN**。在提供商处创建专用 TURN key，将它的 **Key ID 和对应 bearer** 注入 Kanade 的 `app`；管理页选 Cloudflare，只填引用名（例如 `MAIN`）和版本（例如 `V1`）。确认流量费用和告警后再打开「允许此服务使用 TURN Relay」。不是把普通账号 API token 或任意供应商的静态用户名、密码贴进网页。 |
+| **自己部署 STUN / TURN** | 在有公网连通性的机器上单独部署 [coturn](https://github.com/coturn/coturn)。只做 STUN 就添加自己的 `stun:turn.example.com:3478` 并关闭 Relay。要提供 TURN，则给 coturn 设置 `realm`，启用 `use-auth-secret` 并设置随机 `static-auth-secret`，把**同一共享密钥**注入 Kanade 的 `app`。管理页选「自有 coturn」，新增并启用 `turn:turn.example.com:3478?transport=udp` 节点，填写对应的 realm、密钥引用和版本，再开 Relay。若用 `turns:`，先在 coturn 配好匹配域名的证书和 TLS 监听。 |
+
+自建时，可以从下面这几行理解两边怎样对应（coturn 的 `turnserver.conf` 片段，不是完整的公网部署配置）：
+
+```ini
+listening-port=3478
+realm=turn.example.com
+use-auth-secret
+static-auth-secret=<换成你自己生成的随机密钥>
 ```
 
-服务默认只监听 `127.0.0.1:8000`，交互文档为 `/docs`，机器可读合同为 `/openapi.json`。跨机器使用时需要由受控 HTTPS/WSS 入口提供服务。没有公开注册接口。首次开发数据库如需 ICE 配置管理员，用预置账号命令的 `--role admin`；此角色没有额外的设备连接权。
+例如把节点引用命名为 `MAIN`，Kanade 的 `KANADE_TURN_SECRET_MAIN` 就要与 `static-auth-secret` **完全相同**。coturn 若在 NAT 后，还要正确设置它对外公布的地址、映射监听端口及中继端口范围。不要开启匿名中继，也不要把这份配置提交到 Git。
 
-管理员通过 **Kanade 的 HTTPS 首页 `/`** 配置 STUN/TURN。新安装默认选择 Cloudflare、启用 STUN、关闭 Relay。参见[配置、密钥轮换与升级回退](docs/ice-admin.md)和[设备发证合同](docs/ice-compatibility.md)。
+**密钥放哪里？** 以上面名字为例，Cloudflare 用 `KANADE_CLOUDFLARE_TURN_MAIN_V1_ID` 和 `KANADE_CLOUDFLARE_TURN_MAIN_V1_BEARER`；自建 coturn 用 `KANADE_TURN_SECRET_MAIN`（没有版本后缀）。只选自己那一组。可以用下面这个额外的 Compose 文件把私有变量文件交给 `app`，不必改默认编排：
 
-### 两种添加
-
-1. 打开独立的 [主机伴随界面](docs/companion.md)，用预置账号登录。界面登记主机安装密钥、领取显示码、发送心跳，并可设置独立的添加密码。设备码只作定位符。
-2. 客户端调用 `POST /v1/auth/login`、`POST /v1/installations/challenge`、`POST /v1/installations`。用本机 Ed25519 私钥签署返回的 `canonical_message` 的 UTF-8 字节；用**安装**访问令牌调用设备接口。
-3. `POST /v1/pair-requests` 传 `device_code`，以及 `method=password` 和添加密码，或 `method=confirm`。确认方式要求主机核对账号、安装名称、指纹和过期时间，再签署接受或拒绝。重连后可拉取仍有效的主机待办。
-4. `GET /v1/devices` 查看自己的主机和授权设备；`DELETE /v1/grants/{id}` 撤销。新客户端安装需重新添加。[通知合同](contracts/events.md) 说明断线恢复和事件去重。
-
-## 验收入口
-
-```powershell
-$env:KANADE_TEST_DATABASE_URL = 'postgresql+psycopg://kanade@127.0.0.1:5432/kanade_test'
-& $run test
-& $run build
+```yaml
+# compose.turn.yml：这个文件只写路径，不写密钥。
+services:
+  app:
+    env_file:
+      - /secure/kanade-turn.env
 ```
 
-测试库名称必须以 `_test` 结尾，角色需有建 schema 权限；每个数据库用例运行 Alembic 并在独立随机 schema 中执行。`tests/test_acceptance.py` 从真实登录和签名登记走到跨用户/跨安装授权、并发决定、撤销和续租；`tests/test_events.py` 检查通知隔离。服务端测试不能替代 [双机 LAN 的 PIN、重连与证书变更验收](docs/lan-acceptance.md)。仓库比较结果见 [M0 基线](docs/baseline.md)。
+把所需的变量和值写入服务器上的 `/secure/kanade-turn.env`，限制为部署账号可读。在 Compose 目录执行 `docker compose --env-file /secure/kanade.env -f docker-compose.yml -f compose.turn.yml up -d app`。如果本来就用了测试镜像覆盖文件，保留原来的 `-p` 和 `-f` 参数，再追加 `-f compose.turn.yml`，不要意外换回 `latest`。**管理页只填引用名，不填密钥原文。**
 
-## 本轮范围
+**怎么验？** 自建节点要放行 coturn 实际配置的监听端口和 UDP 中继端口范围；仅在网站代理上放行 HTTPS 443 不够。先用支持 ICE 的测试客户端分别验证能取得 `srflx`（STUN 发现的地址）和 `relay`（TURN 实际分配的地址），再做双机串流。后台显示「签发成功」只证明发出了凭证，不证明画面走了中继。当前 Windows 固定路径实验也不是公网 TURN 串流验收。关闭 Relay 只会停发新凭证；费用、轮换和故障处理见 [STUN/TURN 管理说明](docs/ice-admin.md)。
 
-M1 中的 session、ticket 和 TURN 签发只代表服务端控制状态。TURN 共享秘密由受控环境变量引用，普通账号看不到；凭证过期不是回收既有 allocation 的证明。未部署生产 coturn，未进入 M2a 端口映射、M2b ICE/P2P、M3 Relay 或 M4 客户端集成。公网串流尚未验证。
+## 怎么知道已经连上了？
 
-## 容器部署
+- **能登录网页**：只说明账号和 HTTPS 入口可用，还没有登记主机。
+- **能在 Moonlight 的「在线设备」里看到主机**：主机用连接器登记后，把设备码给客户端；主机批准申请，或通过独立的添加密码验证，客户端才得到授权。
+- **能看到游戏画面**：这是另一步。首次串流仍要把 Moonlight 显示的 PIN 输入 **Sunshine** 的配对页面，不是在 Kanade 网页输入。当前在线音视频走的是双机实验路径，不能把登录成功当成公网串流已经跑通。
 
-参见 [Docker Compose 与私有 GHCR 部署说明](docs/deployment.md)，了解镜像拉取、TLS、数据库迁移和首个管理员的创建方式。
+第一次联调，从[三端测试步骤](docs/online-mode-test.zh.md)开始。管理 STUN/TURN 看 [ICE 配置](docs/ice-admin.md)；本地开发、数据库测试和 Windows 工作区限制见[隔离运行说明](docs/isolated-run.md)和 [Windows 工具](scripts/windows/README.md)。

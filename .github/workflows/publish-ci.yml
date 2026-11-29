@@ -97,6 +97,7 @@ jobs:
               with zipfile.ZipFile(whl) as z:
                   assert z.testzip() is None, f"corrupt wheel: {whl}"
                   names = z.namelist()
+                  assert not any(Path(n).name == 'Caddyfile' for n in names)
                   for asset in (
                       "kanade/web/admin.js",
                       "kanade/web/admin.css",
@@ -108,6 +109,7 @@ jobs:
           for sdist in Path("dist").glob("*.tar.gz"):
               with tarfile.open(sdist) as t:
                   assert t.getmembers(), f"empty sdist: {sdist}"
+                  assert not any(Path(n).name == 'Caddyfile' for n in t.getnames())
           print("wheel/sdist integrity + WebUI assets OK")
           PY
 
@@ -175,8 +177,6 @@ jobs:
       # Smoke test the real, unmodified docker-compose.yml against the just
       # built local image. All values are throwaway and never printed.
       - name: Compose smoke test (before any push)
-        env:
-          KANADE_DOMAIN: localhost
         run: |
           set -euo pipefail
           pg_password="$(openssl rand -hex 24)"
