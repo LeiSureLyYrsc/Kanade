@@ -425,15 +425,19 @@ def test_persistence_resolve_access_token_has_no_presence_side_effect(db) -> Non
 
 
 @pytestmark_db
-def test_persistence_mark_presence_is_explicit(db) -> None:
+def test_persistence_mark_presence_is_explicit(db, monkeypatch) -> None:
     user = _make_user(db)
     installation = store.create_installation(
         db, owner_id=user.id, role="host", public_key=sec.build_keypair()[0]
     )
     db.commit()
+    assert installation.last_seen_at is None
+    observed_at = 1_700_000_000
+    monkeypatch.setattr(sec, "utc_now_ts", lambda: observed_at)
     store.mark_presence(db, installation)
     db.commit()
-    assert installation.last_seen_at == sec.utc_now_ts()
+    db.refresh(installation)
+    assert installation.last_seen_at == observed_at
 
 
 @pytestmark_db
