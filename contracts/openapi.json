@@ -1,6 +1,97 @@
 {
   "components": {
     "schemas": {
+      "AccountInstallationListOut": {
+        "properties": {
+          "installations": {
+            "items": {
+              "$ref": "#/components/schemas/AccountInstallationOut"
+            },
+            "title": "Installations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "installations"
+        ],
+        "title": "AccountInstallationListOut",
+        "type": "object"
+      },
+      "AccountInstallationOut": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "key_version": {
+            "title": "Key Version",
+            "type": "integer"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "role",
+          "key_version",
+          "last_seen_at",
+          "created_at"
+        ],
+        "title": "AccountInstallationOut",
+        "type": "object"
+      },
+      "AccountWebSessionOut": {
+        "properties": {
+          "csrf_token": {
+            "title": "Csrf Token",
+            "type": "string"
+          },
+          "login": {
+            "title": "Login",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "login",
+          "role",
+          "csrf_token"
+        ],
+        "title": "AccountWebSessionOut",
+        "type": "object"
+      },
       "AddPasswordIn": {
         "additionalProperties": false,
         "properties": {
@@ -44,6 +135,106 @@
           "add_password_set"
         ],
         "title": "AddPasswordOut",
+        "type": "object"
+      },
+      "AdminAccountCreateIn": {
+        "additionalProperties": false,
+        "properties": {
+          "login": {
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Login",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "user",
+              "admin"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "login",
+          "password",
+          "role"
+        ],
+        "title": "AdminAccountCreateIn",
+        "type": "object"
+      },
+      "AdminAccountListOut": {
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AdminAccountOut"
+            },
+            "title": "Accounts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "accounts"
+        ],
+        "title": "AdminAccountListOut",
+        "type": "object"
+      },
+      "AdminAccountOut": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "disabled_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disabled At"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "login": {
+            "title": "Login",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "login",
+          "display_name",
+          "role",
+          "disabled_at",
+          "created_at"
+        ],
+        "title": "AdminAccountOut",
         "type": "object"
       },
       "ChallengeOut": {
@@ -1749,6 +1940,204 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v1/account/web/installations": {
+      "get": {
+        "operationId": "account_web_installations_v1_account_web_installations_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountInstallationListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List the current account's live installations",
+        "tags": [
+          "admin-web"
+        ]
+      }
+    },
+    "/v1/account/web/login": {
+      "post": {
+        "description": "Start a same-origin browser session without issuing access tokens.",
+        "operationId": "account_web_login_v1_account_web_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebLoginIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start an account web session",
+        "tags": [
+          "admin-web"
+        ]
+      }
+    },
+    "/v1/account/web/logout": {
+      "post": {
+        "operationId": "account_web_logout_v1_account_web_logout_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke the current account web session",
+        "tags": [
+          "admin-web"
+        ]
+      }
+    },
+    "/v1/account/web/session": {
+      "get": {
+        "operationId": "account_web_session_v1_account_web_session_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountWebSessionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Describe the current account web session",
+        "tags": [
+          "admin-web"
+        ]
+      }
+    },
+    "/v1/admin/accounts": {
+      "get": {
+        "operationId": "list_admin_accounts_v1_admin_accounts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAccountListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List account summaries",
+        "tags": [
+          "admin-web"
+        ]
+      },
+      "post": {
+        "description": "Create users as admin or owner; only owners may create admins.",
+        "operationId": "create_admin_account_v1_admin_accounts_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminAccountCreateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAccountOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create a user or administrator account",
+        "tags": [
+          "admin-web"
+        ]
+      }
+    },
     "/v1/admin/ice-servers": {
       "get": {
         "description": "List nodes of the default service, including disabled ones.\n\nResponses carry ``secret_ref`` (a name) and a boolean\n``secret_configured`` -- never a shared secret value.",
@@ -2078,7 +2467,7 @@
     },
     "/v1/admin/web/login": {
       "post": {
-        "description": "Password login for the configuration surface; issues **no** bearer tokens.\n\nShares the account/IP throttles with ``POST /auth/login`` and reuses the\nsame constant-time credential verification.  Only ``admin`` accounts get a\nsession; success is a ``Secure``/``HttpOnly``/``SameSite=strict``\n``__Host-`` cookie plus an empty body.",
+        "description": "Password login for the configuration surface; issues **no** bearer tokens.\n\nShares the account/IP throttles with ``POST /auth/login`` and reuses the\nsame constant-time credential verification. Only ``admin`` and ``owner``\naccounts get a session; success is a ``Secure``/``HttpOnly``/``SameSite=strict``\n``__Host-`` cookie plus an empty body.",
         "operationId": "web_login_v1_admin_web_login_post",
         "requestBody": {
           "content": {

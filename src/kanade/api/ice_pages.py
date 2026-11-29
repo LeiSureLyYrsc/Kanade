@@ -12,6 +12,8 @@ and ``Cache-Control: no-store``)::
     GET /            -> 303 /admin/ice when the admin web cookie is authorized,
                         otherwise 303 /login
     GET /login       -> login form (303 -> /admin/ice when already authorized)
+    GET /account/login -> shared user/admin/owner account login
+    GET /account     -> account center, guarded by ``get_web_account``
     GET /admin/ice   -> the ICE admin console; authorized server-side via
                         ``kanade.api.admin_web_auth.get_web_admin(request,
                         db)`` (raises ``HTTPException`` when unauthorized;
@@ -23,7 +25,8 @@ The JSON surface the console talks to lives in other lanes and is deliberately
 *not* re-declared here (duplicate routes would shadow each other):
 
 * ``kanade.api.admin_web_auth`` -- ``/v1/admin/web/{login,session,logout}``,
-  CSRF handshake, ``get_web_admin``.
+  CSRF handshake, ``get_web_admin``; the account-web session endpoints and
+  ``get_web_account`` also live there.
 * ``kanade.api.ice_admin`` -- ``/v1/admin/ice-services/{id}`` and
   ``/v1/admin/ice-servers`` (web session or admin device token).
 
@@ -33,8 +36,9 @@ Security invariants of this module:
   nothing calls ``/v1/sessions/{id}/ice-credentials`` -- opening a page never
   triggers issuance and no TURN username/password is ever rendered;
 * all dynamic data in the browser reaches the DOM via ``textContent`` /
-  ``createElement`` (see ``web/admin.js``); no ``innerHTML`` with data;
-* the console's CSRF token lives only in page memory, never in
+  ``createElement`` (see ``web/admin.js`` and ``web/account.js``); no
+  ``innerHTML`` with data;
+* each page's CSRF token lives only in page memory, never in
   ``localStorage``/``sessionStorage``.
 """
 
@@ -47,6 +51,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, 
 from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
+from kanade.api import admin_web_auth
 from kanade.api.admin_web_auth import get_web_admin
 from kanade.persistence.db import get_db
 
@@ -63,10 +68,12 @@ WEB_DIR = FsPath(__file__).resolve().parent.parent / "web"
 #: through this route -- they go exclusively through the guarded page routes
 #: (``/login`` is unauthenticated but still server-rendered through its own
 #: route so the guard decision stays in one place).
-_PUBLIC_ASSETS = frozenset({"admin.css", "admin.js", "login.js"})
+_PUBLIC_ASSETS = frozenset(
+    {"admin.css", "admin.js", "login.js", "account.css", "account.js"}
+)
 
 #: HTML shells served only after their route's authorization decision.
-_PAGE_SHELLS = frozenset({"admin.html", "login.html"})
+_PAGE_SHELLS = frozenset({"admin.html", "login.html", "account.html", "account-login.html"})
 
 _CSP = (
     "default-src 'self'; "
@@ -144,6 +151,29 @@ def login_page(request: Request, db: Annotated[Session, Depends(get_db)]) -> Res
     if _has_web_admin(request, db):
         return RedirectResponse("/admin/ice", status_code=status.HTTP_303_SEE_OTHER)
     return _page_shell("login.html")
+
+
+@router.get("/account/login", include_in_schema=False)
+def account_login_page(request: Request, db: Annotated[Session, Depends(get_db)]) -> Response:
+    """Shared account sign-in for user, admin and owner roles."""
+
+    try:
+        admin_web_auth.get_web_account(request, db)
+    except HTTPException:
+        return _page_shell("account-login.html")
+    else:
+        return RedirectResponse("/account", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.get("/account", include_in_schema=False)
+def account_page(request: Request, db: Annotated[Session, Depends(get_db)]) -> Response:
+    """Serve the account center only after resolving a live account session."""
+
+    try:
+        admin_web_auth.get_web_account(request, db)
+    except HTTPException:
+        return RedirectResponse("/account/login", status_code=status.HTTP_303_SEE_OTHER)
+    return _page_shell("account.html")
 
 
 @router.get("/admin/ice", include_in_schema=False)

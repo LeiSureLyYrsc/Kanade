@@ -30,6 +30,7 @@ from typing import Any, Iterable, Sequence
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     ForeignKey,
     Index,
     String,
@@ -56,8 +57,13 @@ __all__ = [
     "IssuedTokens",
     "RefreshError",
     "RefreshSession",
+    "RoleError",
     "User",
     "UserPrincipal",
+    "ROLE_ADMIN",
+    "ROLE_OWNER",
+    "ROLE_USER",
+    "USER_ROLES",
     "challenge_canonical_message",
     "check_throttle",
     "clear_throttle",
@@ -83,7 +89,10 @@ __all__ = [
     "revoke_user_families",
     "rotate_refresh_token",
     "set_password",
+    "set_user_role",
     "set_user_disabled",
+    "claim_owner",
+    "revoke_user_web_sessions",
     "throttle_key",
 ]
 
@@ -120,13 +129,21 @@ class RefreshError(IdentityError):
     status_code = 401
 
 
+class RoleError(IdentityError):
+    """A protected account-role transition could not be performed."""
+
+    code = "role_change_rejected"
+    status_code = 409
+
+
 # --------------------------------------------------------------------------- #
 # ORM models
 # --------------------------------------------------------------------------- #
 
 ROLE_USER = "user"
 ROLE_ADMIN = "admin"
-USER_ROLES: tuple[str, ...] = (ROLE_USER, ROLE_ADMIN)
+ROLE_OWNER = "owner"
+USER_ROLES: tuple[str, ...] = (ROLE_USER, ROLE_ADMIN, ROLE_OWNER)
 
 SUBJECT_USER = "user"
 SUBJECT_DEVICE = "device"
@@ -142,6 +159,16 @@ MAX_LOGIN_LEN = 320
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'admin', 'owner')", name="ck_users_role"),
+        Index(
+            "uq_users_single_owner",
+            "role",
+            unique=True,
+            postgresql_where=text("role = 'owner'"),
+            sqlite_where=text("role = 'owner'"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     login: Mapped[str] = mapped_column(String(MAX_LOGIN_LEN), nullable=False)
@@ -416,19 +443,175 @@ def create_user(
     return user
 
 
-def set_password(db: Session, user: User, password: str, *, now: int | None = None) -> None:
+def set_password(db: Session, user: User, password: str, *, now: int | None = None) -> int:
     user.password_hash = sec.hash_password(password)
     user.updated_at = sec.utc_now_ts() if now is None else int(now)
+    revoked = revoke_user_families(db, user.id, now=user.updated_at)
+    revoke_user_web_sessions(db, user.id, now=user.updated_at)
     db.flush()
+    return revoked
 
 
 def set_user_disabled(db: Session, user: User, disabled: bool, *, now: int | None = None) -> None:
+    _lock_user_registry(db, user.id)
+    user = _reload_user_for_update(db, user.id)
+    if user is None:
+        raise RoleError("user_not_found", "account no longer exists")
     ts = sec.utc_now_ts() if now is None else int(now)
+    if disabled and user.role == ROLE_OWNER and user.disabled_at is None:
+        active_owners = _active_owner_count(db)
+        if active_owners <= 1:
+            raise RoleError("last_owner", "the last active owner cannot be disabled")
     user.disabled_at = ts if disabled else None
     user.updated_at = ts
-    if disabled:
-        revoke_user_families(db, user.id, now=ts)
+    # Re-enable is also a credential boundary: a bearer or browser session
+    # issued before disable must never become live again.
+    revoke_user_families(db, user.id, now=ts)
+    revoke_user_web_sessions(db, user.id, now=ts)
     db.flush()
+
+
+def _lock_user_registry(db: Session, user_id: str) -> None:
+    """Serialize owner/role/disable transitions across all CLI processes.
+
+    PostgreSQL's table lock also serializes the no-owner case, where there is
+    no owner row to lock. SQLite's first write takes its database write lock;
+    the production PostgreSQL path uses the explicit table lock.
+    """
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        db.execute(text("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE"))
+    elif dialect == "sqlite":
+        # Force SQLite's deferred transaction to acquire its writer lock before
+        # reading the current owner state. This is a no-op value update.
+        db.execute(
+            update(User)
+            .where(User.id == user_id)
+            .values(updated_at=User.updated_at)
+        )
+
+
+def _reload_user_for_update(db: Session, user_id: str) -> User | None:
+    stmt = select(User).where(User.id == user_id).execution_options(populate_existing=True)
+    if db.get_bind().dialect.name == "postgresql":
+        stmt = stmt.with_for_update()
+    return db.execute(stmt).scalar_one_or_none()
+
+
+def _active_owner_count(db: Session) -> int:
+    return len(
+        db.execute(
+            select(User.id).where(
+                User.role == ROLE_OWNER,
+                User.disabled_at.is_(None),
+            )
+        ).scalars().all()
+    )
+
+
+def revoke_user_web_sessions(db: Session, user_id: str, *, now: int | None = None) -> int:
+    """Revoke every same-origin admin browser session for one account."""
+    if not user_id:
+        return 0
+    # Import lazily: sessions imports the identity models at module import time.
+    from kanade.persistence.sessions import AdminWebSession
+
+    ts = sec.utc_now_ts() if now is None else int(now)
+    result = db.execute(
+        update(AdminWebSession)
+        .where(
+            AdminWebSession.user_id == user_id,
+            AdminWebSession.revoked_at.is_(None),
+        )
+        .values(revoked_at=ts)
+    )
+    db.flush()
+    return int(result.rowcount or 0)
+
+
+def set_user_role(db: Session, user: User, role: str, *, now: int | None = None) -> None:
+    """Change a non-owner role; owner promotions/transfers use :func:`claim_owner`."""
+    if role not in (ROLE_USER, ROLE_ADMIN):
+        if role == ROLE_OWNER:
+            raise RoleError("owner_claim_required", "use the local owner claim command")
+        raise ValueError(f"role must be one of {(ROLE_USER, ROLE_ADMIN)}")
+    _lock_user_registry(db, user.id)
+    current = _reload_user_for_update(db, user.id)
+    if current is None:
+        raise RoleError("user_not_found", "account no longer exists")
+    if current.role == ROLE_OWNER:
+        raise RoleError("owner_transfer_required", "an owner can only be demoted by an owner transfer")
+    if current.role == role:
+        return
+    ts = sec.utc_now_ts() if now is None else int(now)
+    current.role = role
+    current.updated_at = ts
+    revoke_user_families(db, current.id, now=ts)
+    revoke_user_web_sessions(db, current.id, now=ts)
+    db.flush()
+
+
+def claim_owner(
+    db: Session,
+    user: User,
+    *,
+    transfer: bool = False,
+    now: int | None = None,
+) -> User:
+    """Promote a specifically selected active admin to owner.
+
+    This is intended for a trusted local operator command, never a public API.
+    Existing owner state is not inferred from the number of legacy admins.
+    ``transfer=True`` is required to replace a current (possibly disabled)
+    owner; the old owner is retained as an admin, and both accounts' sessions
+    are revoked in the same transaction.
+    """
+    _lock_user_registry(db, user.id)
+    target = _reload_user_for_update(db, user.id)
+    if target is None:
+        raise RoleError("user_not_found", "account no longer exists")
+    if target.role == ROLE_OWNER:
+        if target.disabled_at is not None:
+            raise RoleError("owner_disabled", "enable the owner account before claiming it")
+        return target
+    if target.role != ROLE_ADMIN:
+        raise RoleError("active_admin_required", "owner claim requires an active admin account")
+    if target.disabled_at is not None:
+        raise RoleError("active_admin_required", "owner claim requires an active admin account")
+
+    owners = list(
+        db.execute(
+            select(User)
+            .where(User.role == ROLE_OWNER)
+            .order_by(User.id)
+            .execution_options(populate_existing=True)
+        ).scalars()
+    )
+    if len(owners) > 1:  # defensive check; the unique index makes this unreachable
+        raise RoleError("owner_state_ambiguous", "multiple owner records require database recovery")
+    previous = owners[0] if owners else None
+    if previous is not None and not transfer:
+        raise RoleError("owner_exists", "an owner already exists; pass --transfer to transfer ownership")
+
+    ts = sec.utc_now_ts() if now is None else int(now)
+    if previous is not None:
+        previous.role = ROLE_ADMIN
+        previous.updated_at = ts
+        # Ensure the partial unique index is satisfied within the transaction
+        # regardless of ORM update ordering. The new owner is promoted only
+        # after the incumbent's owner bit has been released.
+        db.flush()
+    target.role = ROLE_OWNER
+    target.updated_at = ts
+    # Role changes revoke every credential that could otherwise be reused after
+    # promotion/transfer, including the target's pre-existing admin session.
+    if previous is not None:
+        revoke_user_families(db, previous.id, now=ts)
+        revoke_user_web_sessions(db, previous.id, now=ts)
+    revoke_user_families(db, target.id, now=ts)
+    revoke_user_web_sessions(db, target.id, now=ts)
+    db.flush()
+    return target
 
 
 # --------------------------------------------------------------------------- #

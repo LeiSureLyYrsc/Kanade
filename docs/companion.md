@@ -55,11 +55,56 @@ $env:PYTHONPATH = "$PWD\src"
 .\.venv\Scripts\python.exe -m kanade.companion --api-url https://kanade.example
 ```
 
+### Use the saved Foundation Core settings
+
+The companion can optionally read only `kanade_enabled` and
+`kanade_service_url` from the Core's saved `sunshine.conf`. Start Foundation
+Core normally yourself; the companion does **not** start, restart or manage
+Core or any other process. Then launch the companion in its own console,
+pointing at the exact config file used by that Core instance:
+
+```powershell
+Set-Location D:\Github\RemoteAPP\Kanade
+$env:PYTHONPATH = "$PWD\src"
+\.venv\Scripts\python.exe -m kanade.companion `
+  --foundation-config 'D:\Path\to\Foundation\config\sunshine.conf'
+```
+
+`--foundation-config` is explicit opt-in. The saved `kanade_enabled` must be
+explicitly true, and `kanade_service_url` must be one HTTPS origin: a hostname,
+IPv4 literal, or bracketed IPv6 literal, optionally followed by a numeric port
+from 1 through 65535. Paths (including `/`), query strings, fragments,
+credentials, whitespace and percent escapes are rejected. Missing settings,
+disabled settings, duplicate target keys, unreadable files and ambiguous
+syntax fail before the identity store is opened or any API request is made.
+Sunshine `#` comments and bracket-list boundaries are parsed using its config
+syntax; unrelated settings are ignored and are not shown or persisted by the
+companion.
+
+This mode cannot be combined with `--api-url`, `KANADE_API_URL` or
+`--allow-api-change`; none can override the saved origin. A sealed identity
+enrolled for another API origin is refused before network access. Use the
+standalone `--api-url`/`KANADE_API_URL` interface when you intentionally want
+the existing non-Foundation workflow. Do not bypass the origin guard to make an
+old identity talk to a different service. If changing deployments, follow the
+separate re-enrollment procedure and account for old grants on the old service.
+
+The Foundation Core Web GUI's saved integration settings are **not** a Kanade
+web login or companion identity. The companion still performs its own Kanade
+account sign-in when enrolling; after enrollment it uses its own DPAPI-sealed
+installation key. Being signed in to the Core Web GUI (or to a browser-based
+Kanade User Center) does not sign the companion in, share browser cookies, or
+grant it an identity. The companion is a separate process and console: it
+handles cloud pairing requests only while it is running, and it does not show
+the signed-in web account's session state. Foundation's native first-time PIN
+is still handled separately in the Foundation panel.
+
 Useful options:
 
 | Option | Meaning |
 |---|---|
 | `--api-url` | Base URL. `https://` for any host; `http://` only for loopback. Also `KANADE_API_URL`. |
+| `--foundation-config` | Explicitly load saved Core `kanade_enabled` + `kanade_service_url`; conflicts with `--api-url`, `KANADE_API_URL` and `--allow-api-change`. |
 | `--ca-bundle` | PEM bundle with a private CA. Verification is **only** tightened, never disabled. Also `KANADE_API_CA_BUNDLE`. |
 | `--state-dir` | Where the sealed identity lives. Also `KANADE_COMPANION_STATE_DIR`. Must resolve to local `D:`. |
 | `--display-name` | Host name registered with the API. Defaults to `%COMPUTERNAME%`. |

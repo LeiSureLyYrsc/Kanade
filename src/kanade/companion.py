@@ -59,6 +59,10 @@ Run it with::
 
     python -m kanade.companion --api-url https://kanade.example
 
+Or explicitly consume the saved Kanade settings from a Foundation Core config::
+
+    python -m kanade.companion --foundation-config "D:\\Sunshine\\config\\sunshine.conf"
+
 See ``docs/companion.md`` for the operator guide and the API contract.
 """
 
@@ -91,6 +95,7 @@ __all__ = [
     "DEFAULT_HEARTBEAT_INTERVAL",
     "DEFAULT_POLL_INTERVAL",
     "DPAPI_ENTROPY",
+    "FoundationCompanionSettings",
     "Companion",
     "CompanionError",
     "ConsoleCommands",
@@ -120,6 +125,7 @@ __all__ = [
     "group_device_code",
     "main",
     "normalize_api_base_url",
+    "load_foundation_companion_settings",
     "redact",
     "run",
     "short_fingerprint",
@@ -142,6 +148,9 @@ CA_BUNDLE_ENV = "KANADE_API_CA_BUNDLE"
 
 DEFAULT_API_URL = "https://api.kanade.invalid"
 """Placeholder default; a deployment passes ``--api-url`` or the env var."""
+
+FOUNDATION_ENABLED_KEY = "kanade_enabled"
+FOUNDATION_SERVICE_URL_KEY = "kanade_service_url"
 
 DEFAULT_POLL_INTERVAL = 5.0
 """Seconds between ``GET /v1/hosts/{id}/pair-requests`` polls while waiting."""
@@ -392,6 +401,263 @@ def normalize_api_base_url(raw: str) -> str:
     if port is not None:
         authority = f"{authority}:{port}"
     return f"{scheme}://{authority}"
+
+
+@dataclass(frozen=True)
+class FoundationCompanionSettings:
+    """The two non-secret Foundation settings the companion is allowed to read."""
+
+    service_url: str
+
+
+def _sunshine_comment_end(text: str, start: int, line_end: int) -> int:
+    """Return the end of one Sunshine option before an unquoted ``#`` comment.
+
+    Sunshine's config parser treats ``#`` as a comment marker outside a quoted
+    string. Semicolons are not comments. This deliberately parses the real file
+    syntax rather than applying an ad-hoc ``split('#')`` to a URL value.
+    """
+
+    quoted = False
+    escaped = False
+    for pos in range(start, line_end):
+        char = text[pos]
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char == "#":
+            return pos
+    return line_end
+
+
+def _skip_sunshine_list(
+    lines: Iterable[str], first_line: str, start: int
+) -> bool:
+    """Consume a bracket-list without retaining its (possibly sensitive) value."""
+
+    iterator = iter(lines)
+    line = first_line
+    depth = 0
+    quoted = False
+    escaped = False
+    comment = False
+    pos = start
+    while True:
+        for pos in range(pos, len(line)):
+            char = line[pos]
+            if comment:
+                continue
+            if quoted:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char == "#":
+                comment = True
+            elif char == "[":
+                depth += 1
+            elif char == "]":
+                depth -= 1
+                if depth == 0:
+                    comment_end = _sunshine_comment_end(line, pos + 1, len(line))
+                    if line[pos + 1:comment_end].strip():
+                        raise CompanionError(
+                            "Foundation config contains ambiguous syntax after a list value"
+                        )
+                    return True
+        try:
+            line = next(iterator).rstrip("\r\n")
+        except StopIteration:
+            return False
+        pos = 0
+        comment = False
+
+
+def _read_sunshine_companion_values(
+    source: str | Iterable[str],
+) -> dict[str, str]:
+    """Extract only companion-owned keys using Sunshine's option boundaries.
+
+    The caller never receives a mapping of the rest of ``sunshine.conf``. Its
+    unrelated (potentially sensitive) values are neither retained nor included
+    in errors. Empty target assignments are kept as empty values so they cannot
+    hide a duplicate target assignment.
+    """
+
+    wanted = {FOUNDATION_ENABLED_KEY, FOUNDATION_SERVICE_URL_KEY}
+    # Stream the configuration. Only lines belonging to a bracket-list option
+    # need to be joined temporarily, and only the two allow-listed assignments
+    # are retained after parsing.
+    lines = iter(source.splitlines(keepends=True) if isinstance(source, str) else source)
+    values: dict[str, str] = {}
+    duplicates: set[str] = set()
+    for raw_line in lines:
+        line = raw_line.rstrip("\r\n")
+        start = 0
+        while start < len(line) and line[start] in " \t":
+            start += 1
+        if start >= len(line):
+            continue
+        comment_end = _sunshine_comment_end(line, start, len(line))
+        value_end = comment_end
+        while value_end > start and line[value_end - 1] in " \t":
+            value_end -= 1
+        equals = line.find("=", start, value_end)
+        if equals < 0 or equals == start:
+            continue
+
+        name_end = equals
+        while name_end > start and line[name_end - 1] in " \t":
+            name_end -= 1
+        key = line[start:name_end]
+        value_start = equals + 1
+        while value_start < value_end and line[value_start] in " \t":
+            value_start += 1
+
+        is_target = key in wanted
+        if not is_target:
+            if value_start < value_end and line[value_start] == "[":
+                if not _skip_sunshine_list(lines, line, value_start):
+                    # Sunshine consumes the rest of the file after an
+                    # unterminated list; those later lines are not settings.
+                    break
+            continue
+
+        if (
+            key == FOUNDATION_SERVICE_URL_KEY
+            and comment_end < len(line)
+            and comment_end > value_start
+            and line[comment_end - 1] not in " \t"
+        ):
+            # Sunshine treats every unquoted '#' as a comment delimiter. A
+            # tightly adjacent marker is indistinguishable from a forbidden URL
+            # fragment, so refuse instead of silently parsing a shorter origin.
+            raise CompanionError(
+                "Foundation config has an ambiguous Kanade service URL"
+            )
+
+        if value_start < value_end and line[value_start] == "[":
+            raise CompanionError("Foundation Kanade settings must use scalar values")
+        raw_value = line[value_start:value_end]
+
+        if key in wanted:
+            if key in values:
+                duplicates.add(key)
+            else:
+                values[key] = raw_value
+
+    if duplicates:
+        raise CompanionError(
+            "Foundation config is ambiguous: a Kanade setting appears more than once"
+        )
+    return values
+
+
+def _normalize_foundation_service_origin(raw: str) -> str:
+    """Validate the strict HTTPS-origin grammar used by Foundation's setting."""
+
+    if not isinstance(raw, str) or not raw or raw != raw.strip():
+        raise CompanionError("Foundation Kanade service URL is missing or invalid")
+    if not raw.startswith("https://"):
+        raise CompanionError("Foundation Kanade service URL must be an HTTPS origin")
+    authority = raw[len("https://"):]
+    if not authority or any(
+        ord(char) <= 0x20
+        or ord(char) == 0x7F
+        or char.isspace()
+        or char in "/?#%@\\"
+        for char in authority
+    ):
+        raise CompanionError("Foundation Kanade service URL must be an HTTPS origin")
+
+    host: str
+    port_text: Optional[str] = None
+    if authority.startswith("["):
+        closing = authority.find("]")
+        if closing < 0 or "]" in authority[closing + 1:]:
+            raise CompanionError("Foundation Kanade service URL has an invalid IPv6 host")
+        address = authority[1:closing]
+        suffix = authority[closing + 1:]
+        if suffix:
+            if not suffix.startswith(":") or not suffix[1:].isascii() or not suffix[1:].isdigit():
+                raise CompanionError("Foundation Kanade service URL has an invalid port")
+            port_text = suffix[1:]
+        try:
+            host = f"[{ipaddress.IPv6Address(address).compressed}]"
+        except ValueError as exc:
+            raise CompanionError("Foundation Kanade service URL has an invalid IPv6 host") from exc
+    else:
+        if authority.count(":") > 1:
+            raise CompanionError("Foundation Kanade service URL has an invalid host")
+        if ":" in authority:
+            host, port_text = authority.rsplit(":", 1)
+            if not port_text or not port_text.isascii() or not port_text.isdigit():
+                raise CompanionError("Foundation Kanade service URL has an invalid port")
+        else:
+            host = authority
+        if not host or len(host) > 253 or host.endswith("."):
+            raise CompanionError("Foundation Kanade service URL has an invalid hostname")
+        if re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", host):
+            try:
+                host = str(ipaddress.IPv4Address(host))
+            except ValueError as exc:
+                raise CompanionError("Foundation Kanade service URL has an invalid IPv4 host") from exc
+        else:
+            if re.fullmatch(r"[0-9.]+", host):
+                raise CompanionError("Foundation Kanade service URL has an invalid hostname")
+            labels = host.split(".")
+            label_re = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
+            if any(not label_re.fullmatch(label) for label in labels):
+                raise CompanionError("Foundation Kanade service URL has an invalid hostname")
+            host = host.lower()
+
+    normalized_port = ""
+    if port_text is not None:
+        significant = port_text.lstrip("0")
+        if not significant or len(significant) > 5:
+            raise CompanionError("Foundation Kanade service URL port must be in 1..65535")
+        port = int(significant)
+        if not 1 <= port <= 65535:
+            raise CompanionError("Foundation Kanade service URL port must be in 1..65535")
+        normalized_port = f":{port}"
+    return f"https://{host}{normalized_port}"
+
+
+def _parse_foundation_companion_settings(
+    source: str | Iterable[str],
+) -> FoundationCompanionSettings:
+    values = _read_sunshine_companion_values(source)
+    enabled_value = values.get(FOUNDATION_ENABLED_KEY, "").lower()
+    # Mirrors config::to_bool in Foundation. Any absent or non-true spelling is
+    # disabled there, and therefore must fail closed here as well.
+    if enabled_value not in {"true", "yes", "enable", "enabled", "on", "1"}:
+        raise CompanionError("Foundation Kanade integration is disabled or not explicitly enabled")
+    raw_url = values.get(FOUNDATION_SERVICE_URL_KEY, "")
+    if not raw_url:
+        raise CompanionError("Foundation Kanade service URL is missing")
+    return FoundationCompanionSettings(
+        service_url=_normalize_foundation_service_origin(raw_url)
+    )
+
+
+def load_foundation_companion_settings(path: Path | str) -> FoundationCompanionSettings:
+    """Read only saved ``kanade_enabled`` and ``kanade_service_url`` settings."""
+
+    try:
+        with Path(path).open("r", encoding="utf-8") as handle:
+            return _parse_foundation_companion_settings(handle)
+    except (OSError, UnicodeError) as exc:
+        raise CompanionError("cannot read the selected Foundation config file") from exc
 
 
 # --------------------------------------------------------------------------- #
@@ -2952,6 +3218,7 @@ def _host_label() -> str:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m kanade.companion",
+        allow_abbrev=False,
         description=(
             "Kanade host companion: confirm cloud pairing requests on this machine. "
             "Handles Kanade grants only; the Sunshine first-time PIN stays in the "
@@ -2962,6 +3229,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "--api-url",
         default=os.environ.get(API_URL_ENV, DEFAULT_API_URL),
         help=f"Kanade API base URL (default: ${API_URL_ENV} or {DEFAULT_API_URL})",
+    )
+    parser.add_argument(
+        "--foundation-config",
+        default=None,
+        metavar="SUNSHINE.CONF",
+        help=(
+            "explicitly read kanade_enabled and kanade_service_url from a saved "
+            "Foundation Core sunshine.conf (cannot be combined with --api-url or "
+            f"${API_URL_ENV})"
+        ),
     )
     parser.add_argument(
         "--ca-bundle",
@@ -3002,10 +3279,31 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    args = _build_parser().parse_args(argv)
+    supplied_argv = list(sys.argv[1:] if argv is None else argv)
+    args = _build_parser().parse_args(supplied_argv)
     try:
+        foundation_config = Path(args.foundation_config) if args.foundation_config else None
+        api_url = args.api_url
+        if foundation_config is not None:
+            config_option_count = sum(
+                arg == "--foundation-config"
+                or arg.startswith("--foundation-config=")
+                for arg in supplied_argv
+            )
+            if config_option_count != 1:
+                raise CompanionError("--foundation-config may be specified only once")
+            if any(arg == "--api-url" or arg.startswith("--api-url=") for arg in supplied_argv):
+                raise CompanionError(
+                    "--foundation-config cannot be combined with --api-url"
+                )
+            if os.environ.get(API_URL_ENV):
+                raise CompanionError(
+                    f"--foundation-config cannot be combined with {API_URL_ENV}"
+                )
+            api_url = None
         return run(
-            api_url=args.api_url,
+            api_url=api_url,
+            foundation_config=foundation_config,
             state_dir=Path(args.state_dir) if args.state_dir else None,
             ca_bundle=args.ca_bundle,
             login=args.login,
@@ -3026,7 +3324,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 def run(
     *,
-    api_url: str,
+    api_url: Optional[str] = None,
+    foundation_config: Optional[Path | str] = None,
     state_dir: Optional[Path] = None,
     ca_bundle: Optional[str] = None,
     login: Optional[str] = None,
@@ -3050,11 +3349,37 @@ def run(
     command source: no network, no database and no real DPAPI required.
     """
 
+    # Foundation mode is opt-in and is a preflight-only settings source. Resolve
+    # it before the sealed identity is opened and before any API object exists.
+    if foundation_config is not None:
+        if allow_api_change:
+            raise CompanionError(
+                "--allow-api-change is not allowed with --foundation-config; "
+                "the saved API origin is authoritative"
+            )
+        if api_url is not None:
+            raise CompanionError(
+                "an explicit API URL cannot be combined with --foundation-config"
+            )
+        if os.environ.get(API_URL_ENV):
+            raise CompanionError(
+                f"{API_URL_ENV} cannot override --foundation-config"
+            )
+        resolved_api_url = load_foundation_companion_settings(
+            foundation_config
+        ).service_url
+    else:
+        resolved_api_url = (
+            api_url
+            if api_url is not None
+            else os.environ.get(API_URL_ENV) or DEFAULT_API_URL
+        )
+
     real_console = console if console is not None else TerminalConsole()
     identity_store = store or IdentityStore(state_dir)
     active_clock = clock if clock is not None else SystemClock()
     api = KanadeApi(
-        api_url,
+        resolved_api_url,
         ca_bundle=ca_bundle,
         transport=transport,
         clock=active_clock.now,
