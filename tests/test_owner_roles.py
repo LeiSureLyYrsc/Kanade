@@ -177,6 +177,7 @@ def test_database_constraint_rejects_a_second_owner(db) -> None:
 
 def test_downgrade_with_owner_requires_approved_rollback_and_preserves_data(db) -> None:
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    starting_revision = db.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
     owner = store.create_user(
         db, login="rollback-owner", password="owner-password-1", role=store.ROLE_OWNER
     )
@@ -191,7 +192,7 @@ def test_downgrade_with_owner_requires_approved_rollback_and_preserves_data(db) 
     db.rollback()
     db.refresh(owner)
     assert owner.role == store.ROLE_OWNER
-    assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0004_owner_roles"
+    assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == starting_revision
 
 
 def test_password_role_and_disable_enable_transitions_revoke_credentials(db) -> None:

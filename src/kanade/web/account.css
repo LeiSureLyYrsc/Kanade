@@ -11,6 +11,12 @@
 /* Account layouts assign display on components; preserve HTML's hidden state
    against those author-level display rules. */
 [hidden] { display: none !important; }
+.binding-step { padding: 16px; margin-top: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--account-wash); }
+.binding-step h3 { margin-top: 0; }
+.binding-step dt { font-weight: 650; }
+.binding-step dd { margin: 0 0 8px; overflow-wrap: anywhere; }
+#binding-code { font-family: var(--mono); }
+#binding-message:empty { display: none; }
 .http-notice { padding: 14px 16px; margin-bottom: 18px; border-left: 3px solid var(--warn); background: var(--warn-soft); }
 .http-notice h2 { margin: 0; font-size: 16px; }
 .http-notice p { margin: 5px 0; font-size: 13px; }

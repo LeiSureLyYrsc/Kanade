@@ -24,7 +24,7 @@ jobs:
         run: |
           set -euo pipefail
           docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$KANADE_TEST_IMAGE" .
-          docker run --rm "$KANADE_TEST_IMAGE" migrate show 0004_owner_roles
+          docker run --rm "$KANADE_TEST_IMAGE" migrate show 0005_host_bindings
           export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
           export KANADE_SECRET="$(openssl rand -hex 32)"
           export KANADE_DATABASE_URL="postgresql+psycopg://kanade:$POSTGRES_PASSWORD@db:5432/kanade"

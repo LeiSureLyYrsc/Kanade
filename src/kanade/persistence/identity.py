@@ -197,6 +197,7 @@ class Installation(Base):
             sqlite_where=text("revoked_at IS NULL"),
         ),
         Index("ix_installations_owner_role", "owner_id", "role"),
+        Index("ix_installations_public_key", "public_key"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -880,6 +881,10 @@ THROTTLE_POLICIES: dict[str, tuple[int, int, int]] = {
     "enrollment_issue_ip": (120, 3600, 600),
     "refresh_issue": (120, 3600, 300),
     "refresh_issue_ip": (240, 3600, 300),
+    "host_binding_issue": (10, 300, 300),
+    "host_binding_issue_ip": (60, 300, 300),
+    "host_binding_issue_global": (240, 300, 300),
+    "host_binding_redeem_ip": (120, 60, 60),
     # Either participant may refresh a 600s credential. Bound both a noisy
     # session and the deployment's total issuance load independently.
     "ice_issue": (10, 60, 60),

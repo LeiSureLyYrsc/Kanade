@@ -6,6 +6,8 @@
   var csrfToken = null;
   var accountRole = null;
   var loggedIn = false;
+  var bindingDraft = null;
+  var bindingTimer;
   var ROLE_NAMES = { owner: "Owner", admin: "管理员", user: "用户" };
   var CODE_MESSAGES = {
     invalid_credentials: "账户或密码不正确。",
@@ -90,6 +92,11 @@
   function roleName(role) { return ROLE_NAMES[role] || role || "未知"; }
 
   function clearAccountData() {
+    if (byId("host-binding")) {
+      resetBinding();
+      byId("binding-form").reset();
+      byId("host-binding").hidden = true;
+    }
     loggedIn = false;
     csrfToken = null;
     accountRole = null;
@@ -189,6 +196,7 @@
   function configureRole(session) {
     accountRole = session.role;
     byId("account-login").textContent = session.login || "";
+    if (byId("host-binding")) byId("host-binding").hidden = false;
     byId("account-role").textContent = roleName(session.role);
     byId("account-avatar").textContent = (session.login || "K").trim().charAt(0).toLocaleUpperCase() || "K";
     var admin = session.role === "admin" || session.role === "owner";
@@ -302,6 +310,96 @@
     }
   }
 
+  function resetBinding() {
+    bindingDraft = null;
+    window.clearTimeout(bindingTimer);
+    byId("binding-code").value = "";
+    ["binding-account", "binding-review-label", "binding-review-key", "binding-fingerprint", "binding-message"].forEach(function (id) { byId(id).textContent = ""; });
+    byId("binding-expiry").textContent = "";
+    byId("binding-expiry").removeAttribute("datetime");
+    byId("binding-review").hidden = true;
+    byId("binding-result").hidden = true;
+    byId("binding-form").hidden = false;
+  }
+
+  async function reviewBinding(event) {
+    event.preventDefault();
+    if (!loggedIn) return;
+    resetBinding();
+    var key = byId("binding-key").value.trim();
+    var label = byId("binding-label").value.trim();
+    var bytes;
+    try {
+      if (!/^[A-Za-z0-9+/]{43}=?$/.test(key)) throw new Error();
+      bytes = atob(key);
+      if (bytes.length !== 32) throw new Error();
+    } catch (err) {
+      byId("binding-message").textContent = "请输入从 Sunshine 复制的完整 Ed25519 公钥。";
+      return;
+    }
+    if (!label) {
+      byId("binding-message").textContent = "请输入主机名称。";
+      return;
+    }
+    var draft = { public_key: btoa(bytes), label: label };
+    bindingDraft = draft;
+    byId("binding-account").textContent = byId("account-login").textContent;
+    byId("binding-review-label").textContent = label;
+    byId("binding-review-key").textContent = draft.public_key;
+    byId("binding-fingerprint").textContent = "无法计算时，请核对上方完整公钥。";
+    byId("binding-form").hidden = true;
+    byId("binding-review").hidden = false;
+    byId("binding-review-title").focus();
+    try {
+      if (!window.crypto || !window.crypto.subtle) return;
+      var hash = await window.crypto.subtle.digest("SHA-256", Uint8Array.from(bytes, function (char) { return char.charCodeAt(0); }));
+      if (bindingDraft === draft) byId("binding-fingerprint").textContent = Array.from(new Uint8Array(hash), function (byte) { return byte.toString(16).padStart(2, "0"); }).join("").toUpperCase().match(/.{8}/g).join(" ");
+    } catch (_) { /* The complete key remains visible for comparison. */ }
+  }
+
+  async function confirmBinding() {
+    if (!loggedIn || !bindingDraft) return;
+    var draft = bindingDraft;
+    var button = byId("binding-confirm");
+    if (button.disabled) return;
+    button.disabled = byId("binding-back").disabled = true;
+    byId("binding-message").textContent = "正在生成代码…";
+    try {
+      var data = await request("/v1/account/web/host-bindings", { method: "POST", json: draft, write: true, authenticated: true });
+      if (!loggedIn || bindingDraft !== draft) return;
+      var expiry = new Date(typeof data.expires_at === "number" ? data.expires_at * 1000 : data.expires_at);
+      if (typeof data.code !== "string" || !data.code || !(expiry.getTime() > Date.now())) throw new Error();
+      resetBinding();
+      byId("binding-form").reset();
+      byId("binding-code").value = data.code;
+      byId("binding-expiry").dateTime = expiry.toISOString();
+      byId("binding-expiry").textContent = expiry.toLocaleString();
+      byId("binding-result").hidden = false;
+      byId("binding-code").focus();
+      bindingTimer = window.setTimeout(function () {
+        resetBinding();
+        byId("binding-message").textContent = "绑定代码已过期，请重新生成。";
+      }, expiry.getTime() - Date.now());
+    } catch (_) {
+      if (loggedIn) byId("binding-message").textContent = "未能生成绑定代码，请稍后重试。";
+    } finally {
+      button.disabled = byId("binding-back").disabled = false;
+    }
+  }
+
+  async function copyBinding() {
+    var field = byId("binding-code");
+    if (!field.value) return;
+    field.focus();
+    field.select();
+    try {
+      await navigator.clipboard.writeText(field.value);
+      if (field.value) byId("binding-message").textContent = "代码已复制。";
+    } catch (_) {
+      if (field.value) byId("binding-message").textContent = "代码已选中，请用键盘或设备菜单复制。";
+    }
+  }
+
   function boot() {
     var loginForm = byId("account-login-form");
     if (loginForm) {
@@ -315,6 +413,13 @@
     }
     var logoutButton = byId("account-logout");
     if (logoutButton) {
+      if (byId("host-binding")) {
+        byId("binding-form").addEventListener("submit", reviewBinding);
+        byId("binding-confirm").addEventListener("click", confirmBinding);
+        byId("binding-copy").addEventListener("click", copyBinding);
+        byId("binding-back").addEventListener("click", function () { resetBinding(); byId("binding-key").focus(); });
+        window.onpagehide = resetBinding;
+      }
       logoutButton.addEventListener("click", logout);
       byId("account-create-form").addEventListener("submit", createAccount);
       bootAccount();
