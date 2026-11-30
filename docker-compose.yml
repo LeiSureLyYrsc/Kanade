@@ -58,6 +58,8 @@ services:
       KANADE_DATABASE_URL: ${KANADE_DATABASE_URL:?set KANADE_DATABASE_URL (e.g. via --env-file)}
       KANADE_SECRET: ${KANADE_SECRET:?set KANADE_SECRET (e.g. via --env-file)}
       KANADE_PROXY_IP: ${KANADE_PROXY_IP:-${KANADE_EDGE_GATEWAY:-172.31.255.1}}
+      # 仅用于可信内网测试；1 表示允许在当前 HTTP 地址登录普通账户页，不用逐个登记域名。
+      KANADE_ALLOW_HTTP_ACCOUNT_LOGIN: ${KANADE_ALLOW_HTTP_ACCOUNT_LOGIN:-0}
     depends_on:
       db:
         condition: service_healthy

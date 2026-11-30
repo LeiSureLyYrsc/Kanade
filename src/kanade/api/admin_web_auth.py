@@ -20,8 +20,8 @@ Security properties:
 
 * Login and every write are refused unless the request is HTTPS **and**
   carries an ``Origin`` header exactly equal to the request origin (plain
-  HTTP is refused except for account login/logout at the explicitly configured
-  ``KANADE_LAN_TEST_HTTP_ORIGIN``). LAN sessions cannot administer the service.
+  HTTP is refused except for account login/logout on an instance with
+  ``KANADE_ALLOW_HTTP_ACCOUNT_LOGIN=1``). LAN sessions cannot administer the service.
   Writes authenticated by the cookie
   additionally require the ``X-CSRF-Token`` header to match the
   session-bound derived CSRF token (HMAC over the stored session digest, so
@@ -54,7 +54,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import os
+import re
 import secrets
 from dataclasses import dataclass
 from typing import Annotated, Literal, Optional
@@ -119,24 +121,43 @@ def _is_admin_role(role: str) -> bool:
 # --------------------------------------------------------------------------- #
 
 
-def _request_origin(request: Request) -> str:
-    port = request.url.port
-    default = 443 if request.url.scheme == "https" else 80
-    netloc = request.url.hostname or ""
-    if port and port != default:
-        netloc = f"{netloc}:{port}"
-    return f"{request.url.scheme}://{netloc}"
+def _request_origin(request: Request) -> str | None:
+    """Serialize a browser origin from the direct ASGI scheme and one Host."""
+    scheme = request.scope["scheme"]
+    hosts = request.headers.getlist("host")
+    if scheme not in ("http", "https") or len(hosts) != 1:
+        return None
+    match = re.fullmatch(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?", hosts[0])
+    if not match:
+        return None
+    host, port_text = match.groups()
+    try:
+        if host.startswith("["):
+            host = f"[{ipaddress.IPv6Address(host[1:-1])}]"
+        else:
+            labels = host.removesuffix(".").split(".")
+            if len(host.removesuffix(".")) > 253 or not all(
+                re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+                for label in labels
+            ):
+                return None
+            if re.fullmatch(r"(?:[0-9]+|0[xX][0-9A-Fa-f]*)", labels[-1]):
+                host = str(ipaddress.IPv4Address(host.removesuffix(".")))
+            host = host.lower()
+    except ValueError:
+        return None
+    port = int(port_text) if port_text else None
+    if port is not None and port > 65535:
+        return None
+    if port is not None and port != (443 if scheme == "https" else 80):
+        host += f":{port}"
+    return f"{scheme}://{host}"
 
 
 def _lan_origin(request: Request) -> str | None:
-    configured = os.environ.get("KANADE_LAN_TEST_HTTP_ORIGIN")
-    if request.url.scheme != "http" or not configured:
+    if request.scope["scheme"] != "http" or os.environ.get("KANADE_ALLOW_HTTP_ACCOUNT_LOGIN") != "1":
         return None
-    if request.headers.getlist("host") != [configured.removeprefix("http://")]:
-        return None
-    if configured != "http://" + request.url.netloc or request.url.username is not None:
-        return None
-    return configured
+    return _request_origin(request)
 
 
 def _lan_prefix(origin: str) -> str:
@@ -153,7 +174,7 @@ def _require_secure_same_origin(request: Request, *, account: bool = False) -> N
     """
 
     lan = _lan_origin(request) if account else None
-    if request.url.scheme != "https" and not lan:
+    if request.scope["scheme"] != "https" and not lan:
         raise _error(
             status.HTTP_403_FORBIDDEN,
             "insecure_origin",
@@ -216,9 +237,12 @@ def _resolve_web_session(
     """
 
     prefix = _ACCOUNT_TOKEN_PREFIX
-    if request.url.scheme != "https":
+    origin = _request_origin(request)
+    if not origin or (request.method in ("GET", "HEAD") and request.headers.getlist("origin") not in ([], [origin])):
+        return None
+    if request.scope["scheme"] != "https":
         lan = _lan_origin(request) if purpose == "account" else None
-        if not lan or request.headers.getlist("origin") not in ([], [lan]):
+        if not lan:
             return None
         cookie_name, prefix = LAN_COOKIE_NAME, _lan_prefix(lan)
     token = request.cookies.get(cookie_name)
@@ -382,7 +406,7 @@ def _require_account_admin(
     human-account operations and do not accept machine identity.
     """
 
-    if request.url.scheme != "https":
+    if request.scope["scheme"] != "https":
         raise _error(403, "insecure_origin", "account management requires HTTPS")
     if request.headers.get("authorization"):
         raise _error(
