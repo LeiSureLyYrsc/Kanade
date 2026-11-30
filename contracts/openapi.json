@@ -237,6 +237,30 @@
         "title": "AdminAccountOut",
         "type": "object"
       },
+      "Approved": {
+        "properties": {
+          "installation_id": {
+            "title": "Installation Id",
+            "type": "string"
+          },
+          "status": {
+            "const": "approved",
+            "default": "approved",
+            "title": "Status",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "installation_id",
+          "user_id"
+        ],
+        "title": "Approved",
+        "type": "object"
+      },
       "ChallengeOut": {
         "properties": {
           "canonical_message": {
@@ -329,39 +353,6 @@
         "title": "CodeRotatedOut",
         "type": "object"
       },
-      "DecisionIn": {
-        "additionalProperties": false,
-        "properties": {
-          "decision": {
-            "enum": [
-              "approve",
-              "deny"
-            ],
-            "title": "Decision",
-            "type": "string"
-          },
-          "nonce": {
-            "maxLength": 256,
-            "minLength": 1,
-            "pattern": "^[A-Za-z0-9_-]+$",
-            "title": "Nonce",
-            "type": "string"
-          },
-          "proof": {
-            "maxLength": 512,
-            "minLength": 1,
-            "title": "Proof",
-            "type": "string"
-          }
-        },
-        "required": [
-          "decision",
-          "nonce",
-          "proof"
-        ],
-        "title": "DecisionIn",
-        "type": "object"
-      },
       "DeviceChallengeIn": {
         "properties": {
           "installation_id": {
@@ -433,6 +424,45 @@
           "devices"
         ],
         "title": "DevicesOut",
+        "type": "object"
+      },
+      "GrantOut": {
+        "properties": {
+          "expires_at": {
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "role": {
+            "enum": [
+              "client",
+              "host"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "label",
+          "expires_at",
+          "status"
+        ],
+        "title": "GrantOut",
         "type": "object"
       },
       "GrantRevokedOut": {
@@ -1328,46 +1358,6 @@
         "title": "InstallationOut",
         "type": "object"
       },
-      "IssueIn": {
-        "additionalProperties": false,
-        "properties": {
-          "label": {
-            "maxLength": 64,
-            "title": "Label",
-            "type": "string"
-          },
-          "public_key": {
-            "maxLength": 44,
-            "minLength": 44,
-            "title": "Public Key",
-            "type": "string"
-          }
-        },
-        "required": [
-          "public_key",
-          "label"
-        ],
-        "title": "IssueIn",
-        "type": "object"
-      },
-      "IssueOut": {
-        "properties": {
-          "code": {
-            "title": "Code",
-            "type": "string"
-          },
-          "expires_at": {
-            "title": "Expires At",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "code",
-          "expires_at"
-        ],
-        "title": "IssueOut",
-        "type": "object"
-      },
       "LoginIn": {
         "properties": {
           "login": {
@@ -1685,6 +1675,40 @@
           "client_installation_id"
         ],
         "title": "PairRequestOut",
+        "type": "object"
+      },
+      "Pending": {
+        "properties": {
+          "status": {
+            "const": "pending",
+            "default": "pending",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "Pending",
+        "type": "object"
+      },
+      "PollIn": {
+        "additionalProperties": false,
+        "properties": {
+          "device_code": {
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "title": "Device Code",
+            "type": "string"
+          },
+          "proof": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Proof",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_code",
+          "proof"
+        ],
+        "title": "PollIn",
         "type": "object"
       },
       "RedeemIn": {
@@ -2013,6 +2037,162 @@
         ],
         "title": "WebSessionOut",
         "type": "object"
+      },
+      "kanade__api__device_grants__DecisionIn": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "approve",
+              "deny"
+            ],
+            "title": "Decision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "title": "DecisionIn",
+        "type": "object"
+      },
+      "kanade__api__device_grants__IssueIn": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "public_key": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Public Key",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "client",
+              "host"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "public_key"
+        ],
+        "title": "IssueIn",
+        "type": "object"
+      },
+      "kanade__api__device_grants__IssueOut": {
+        "properties": {
+          "device_code": {
+            "title": "Device Code",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "interval": {
+            "title": "Interval",
+            "type": "integer"
+          },
+          "user_code": {
+            "title": "User Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_code",
+          "device_code",
+          "expires_at",
+          "interval"
+        ],
+        "title": "IssueOut",
+        "type": "object"
+      },
+      "kanade__api__host_bindings__IssueIn": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "maxLength": 64,
+            "title": "Label",
+            "type": "string"
+          },
+          "public_key": {
+            "maxLength": 44,
+            "minLength": 44,
+            "title": "Public Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "public_key",
+          "label"
+        ],
+        "title": "IssueIn",
+        "type": "object"
+      },
+      "kanade__api__host_bindings__IssueOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "expires_at"
+        ],
+        "title": "IssueOut",
+        "type": "object"
+      },
+      "kanade__api__pairing__DecisionIn": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "approve",
+              "deny"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "nonce": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Nonce",
+            "type": "string"
+          },
+          "proof": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Proof",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision",
+          "nonce",
+          "proof"
+        ],
+        "title": "DecisionIn",
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -2029,6 +2209,91 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v1/account/web/device-grants/{user_code}": {
+      "get": {
+        "operationId": "inspect_v1_account_web_device_grants__user_code__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_code",
+            "required": true,
+            "schema": {
+              "title": "User Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Inspect",
+        "tags": [
+          "Device authorization"
+        ]
+      },
+      "post": {
+        "operationId": "decide_v1_account_web_device_grants__user_code__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_code",
+            "required": true,
+            "schema": {
+              "title": "User Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/kanade__api__device_grants__DecisionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Decide",
+        "tags": [
+          "Device authorization"
+        ]
+      }
+    },
     "/v1/account/web/host-bindings": {
       "post": {
         "operationId": "issue_v1_account_web_host_bindings_post",
@@ -2054,7 +2319,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/IssueIn"
+                "$ref": "#/components/schemas/kanade__api__host_bindings__IssueIn"
               }
             }
           },
@@ -2065,7 +2330,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IssueOut"
+                  "$ref": "#/components/schemas/kanade__api__host_bindings__IssueOut"
                 }
               }
             },
@@ -2106,6 +2371,57 @@
         "summary": "List the current account's live installations",
         "tags": [
           "admin-web"
+        ]
+      }
+    },
+    "/v1/account/web/installations/{installation_id}": {
+      "delete": {
+        "operationId": "revoke_v1_account_web_installations__installation_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "installation_id",
+            "required": true,
+            "schema": {
+              "title": "Installation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke",
+        "tags": [
+          "Device authorization"
         ]
       }
     },
@@ -2843,7 +3159,7 @@
     },
     "/v1/auth/logout": {
       "post": {
-        "description": "Idempotent logout that revokes exactly the families the caller proved.\n\nA family is only revoked when the caller presents a credential of that\nfamily (refresh token of the family, or its bearer access token).  Merely\nknowing someone else's refresh token is not enough to use this endpoint as\na denial-of-service tool on another account's session: the presented token\nmust belong to the same account as the caller's own credential.\n\nWith no credential at all the call is a no-op ``204``.  ``all_families``\nrequires a valid credential and revokes every family of that account.",
+        "description": "Idempotent logout that revokes exactly the families the caller proved.\n\nA family is only revoked when the caller presents a credential of that\nfamily (refresh token of the family, or its bearer access token).  Merely\nknowing someone else's refresh token is not enough to use this endpoint as\na denial-of-service tool on another account's session: the presented token\nmust belong to the same account as the caller's own credential.\n\nWith no credential at all the call is a no-op ``204``.  ``all_families``\nrequires an account bearer and revokes every family of that account.",
         "operationId": "logout_v1_auth_logout_post",
         "parameters": [
           {
@@ -2992,6 +3308,96 @@
         "summary": "Rotate a refresh token",
         "tags": [
           "auth"
+        ]
+      }
+    },
+    "/v1/device-grants": {
+      "post": {
+        "operationId": "issue_v1_device_grants_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/kanade__api__device_grants__IssueIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/kanade__api__device_grants__IssueOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Issue",
+        "tags": [
+          "Device authorization"
+        ]
+      }
+    },
+    "/v1/device-grants/poll": {
+      "post": {
+        "operationId": "poll_v1_device_grants_poll_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PollIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Pending"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Approved"
+                    }
+                  ],
+                  "title": "Response Poll V1 Device Grants Poll Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Poll",
+        "tags": [
+          "Device authorization"
         ]
       }
     },
@@ -3843,6 +4249,53 @@
         ]
       }
     },
+    "/v1/installations/self": {
+      "delete": {
+        "operationId": "delete_self_installation_v1_installations_self_delete",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Sign out and revoke this device",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/v1/installations/{installation_id}": {
       "delete": {
         "description": "Revoke an installation and every token bound to it.\n\nThis stops Kanade grants from being usable; it does not remove Sunshine's\nnative certificate trust (see PLAN section 3).",
@@ -4203,7 +4656,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DecisionIn"
+                "$ref": "#/components/schemas/kanade__api__pairing__DecisionIn"
               }
             }
           },

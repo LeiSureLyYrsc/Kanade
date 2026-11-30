@@ -15,7 +15,9 @@ const assert = require('node:assert/strict');
 const nodes = {}, writes = [];
 function el(id) { return nodes[id] ||= {hidden:true, addEventListener(n,f){this[n]=f},
   setAttribute(){}, removeAttribute(){}, reset(){}, focus(){}, select(){this.selected=true}}; }
-global.document = {readyState:'complete',getElementById:id=>id==='account-login-form'?null:el(id)};
+const markup = require('node:fs').readFileSync(require('node:path').join(require('node:path').dirname(process.argv[1]), 'account.html'), 'utf8');
+const shellIds = new Set(Array.from(markup.matchAll(/\bid="([^"]+)"/g), match => match[1]));
+global.document = {readyState:'complete',getElementById:id=>shellIds.has(id)?el(id):null};
 global.window = {location:{protocol:'http:'},clearTimeout(){},setTimeout(fn){this.expire=fn}};
 global.fetch = async (path, options) => {
   let data = {installations:[]};

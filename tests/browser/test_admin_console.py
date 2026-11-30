@@ -45,15 +45,17 @@ MARKER_TURN = "turn:browser-test-%s.invalid:3478?transport=tcp"
 def sign_in(page, base: str, login: str, password: str) -> None:
     """Drive the real login form; succeeds only when the console loads."""
     page.navigate(base + "/")
-    page.wait_for("!!document.querySelector('#account-login-pass')")
+    page.wait_for("!!document.querySelector('#account-login-form button[type=submit]:not(:disabled)')")
     assert ui.fill(page, "login_name", login)
     assert ui.fill(page, "login_password", password)
     assert ui.click(page, "login_submit")
     page.wait_for("location.pathname === '/' && document.querySelector('#rail-admin-link')?.offsetWidth > 0")
     page.eval("document.querySelector('#rail-admin-link').click()")
+    page.wait_for("location.pathname === '/admin' && !!document.querySelector('main a[href=\"/admin/ice\"]')")
+    page.eval("document.querySelector('main a[href=\"/admin/ice\"]').click()")
     # The form exists before the first GET renders; editing it earlier races
     # with renderService restoring the saved policy over the test input.
-    page.wait_for("location.pathname === '/admin/ice' && !!document.querySelector('#svc-revision')?.textContent.trim()")
+    page.wait_for("location.pathname === '/admin/ice' && document.querySelector('#svc-save:not(:disabled)') !== null && document.querySelector('#node-new:not(:disabled)') !== null")
 
 
 def wait_policy_settled(page) -> None:
@@ -337,9 +339,10 @@ def test_logout_invalidates_session(page, webapp, accounts):
 def test_no_secret_leakage_in_browser_output(page, webapp, accounts, screenshot_dir):
     """End-to-end sweep: login + policy save, then scan everything observed."""
     sign_in(page, webapp, accounts.admin_login, accounts.admin_password)
-    page.wait_for("!!document.querySelector('#svc-form')")
+    assert ui.fill(page, "svc_stun", not db_service().stun_enabled)
     assert ui.click(page, "save_policy")
-    time.sleep(1.0)  # allow console/network traffic to settle
+    assert netlog.wait_for_exchange(page, "PATCH", "/v1/admin/ice-services/") == 200
+    wait_policy_settled(page)
     page.screenshot(screenshot_dir / "03-admin-console-no-leak.png")
     no_mint_calls(page)
     assert_no_leakage(page, accounts.guard)

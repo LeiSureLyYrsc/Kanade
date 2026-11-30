@@ -1,4 +1,9 @@
-"""Opt-in Chromium UX checks against the real page router and modeled APIs."""
+"""Optional Chromium UX checks with modeled APIs (requires Playwright).
+
+Set KANADE_PLAYWRIGHT_TEST=1 and install Playwright separately. Set
+KANADE_BROWSER_EXECUTABLE to a local Chromium/Edge binary, or install
+Playwright's Chromium. The standard Edge/CDP suite does not need Playwright.
+"""
 from __future__ import annotations
 
 import os
@@ -14,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from kanade.api import admin_web_auth, ice_pages
 from kanade.persistence.db import get_db
 
-pytestmark = pytest.mark.skipif(os.getenv("KANADE_BROWSER_TEST") != "1", reason="opt-in browser test")
+pytestmark = pytest.mark.skipif(os.getenv("KANADE_PLAYWRIGHT_TEST") != "1", reason="set KANADE_PLAYWRIGHT_TEST=1 for optional Playwright UX checks")
 CODE = "0123456789ABCDEF"
 
 
