@@ -12,7 +12,7 @@
 <body class="account-login-body">
 <main class="account-login-main">
   <section class="account-login-card" aria-labelledby="account-login-title">
-    <a class="account-brand" href="/account/login" aria-label="Kanade 账户登录">
+    <a class="account-brand" href="/" aria-label="Kanade 账户登录">
       <span class="brand-mark" aria-hidden="true">奏</span>
       <span><strong>Kanade</strong><small>你的连接，从这里开始</small></span>
     </a>
@@ -27,11 +27,6 @@
       <p>登录地址：<bdi id="http-origin"></bdi></p>
       <p>网络上的其他人可能读取或篡改密码和登录会话。请优先使用 HTTPS。仅当你信任此局域网并核对了地址时才继续。</p>
     </section>
-    <dialog id="http-dialog" aria-labelledby="http-confirm-title" aria-describedby="http-confirm-detail">
-      <h2 id="http-confirm-title">通过 HTTP 发送密码？</h2>
-      <p id="http-confirm-detail">你的账户和密码将未经加密发送到 <bdi id="http-confirm-origin"></bdi>。</p>
-      <form method="dialog"><button class="btn btn-secondary" value="cancel" autofocus>取消</button> <button class="btn btn-primary" value="send">确认发送</button></form>
-    </dialog>
     <noscript>请启用 JavaScript 后再登录。</noscript>
     <form id="account-login-form" method="post" action="/v1/account/web/login" autocomplete="on">
       <div class="field">
@@ -47,7 +42,7 @@
       <button type="submit" class="btn btn-primary btn-block account-submit" disabled>登录账户 <span aria-hidden="true">↗</span></button>
     </form>
     <div class="account-login-foot">
-      <p>管理员入口在 <a href="/login">Kanade 管理登录</a>。</p>
+      <p>首次部署？可在部署主机运行 <code>python -m kanade.cli init-admin</code> 设置初始账户。</p>
       <p>账户页面不会批准云端配对；请在 Kanade 主机伴随程序处理申请。原生 PIN 仍在 Foundation 面板输入。</p>
     </div>
   </section>

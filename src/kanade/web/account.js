@@ -11,7 +11,7 @@
     invalid_credentials: "账户或密码不正确。",
     too_many_attempts: "尝试次数过多，请稍后再试。",
     user_disabled: "此账户已停用。",
-    insecure_origin: "服务器未允许此 HTTP 请求。默认需要 HTTPS；只有管理员明确启用局域网 HTTP 登录后，才能通过 HTTP 查看账户。",
+    insecure_origin: "服务器拒绝了当前连接，请核对登录地址。",
     origin_mismatch: "请求来源校验失败，请从 Kanade 页面进入。",
     web_session_invalid: "登录状态已失效，请重新登录。",
     csrf_token_invalid: "安全校验失败，请刷新页面后重试。",
@@ -74,7 +74,7 @@
     });
     if (resp.status === 401 && options.authenticated) {
       clearAccountData();
-      window.location.assign("/account/login");
+      window.location.replace("/");
       throw new Error("session expired");
     }
     if (resp.status === 204) {
@@ -118,6 +118,7 @@
     if (panel) panel.hidden = true;
     var adminLink = byId("rail-admin-link");
     if (adminLink) adminLink.hidden = true;
+    byId("rail-accounts-link").hidden = true;
     var createForm = byId("account-create-form");
     if (createForm) createForm.reset();
     var banner = byId("account-banner");
@@ -190,13 +191,14 @@
     byId("account-login").textContent = session.login || "";
     byId("account-role").textContent = roleName(session.role);
     byId("account-avatar").textContent = (session.login || "K").trim().charAt(0).toLocaleUpperCase() || "K";
-    var admin = window.location.protocol === "https:" && (session.role === "admin" || session.role === "owner");
+    var admin = session.role === "admin" || session.role === "owner";
     var owner = session.role === "owner";
     byId("account-management").hidden = !admin;
     byId("rail-admin-link").hidden = !admin;
+    byId("rail-accounts-link").hidden = !admin;
     byId("new-account-admin-option").hidden = !owner;
     byId("owner-admin-note").hidden = owner;
-    byId("account-session-status").textContent = window.location.protocol === "http:" ? "HTTP 未加密 · 仅可查看账户" : roleName(session.role) + " / SESSION ACTIVE";
+    byId("account-session-status").textContent = roleName(session.role) + " · 已登录";
     byId("http-account-note").hidden = window.location.protocol !== "http:";
     byId("account-logout").disabled = false;
     if (admin) loadAccounts().catch(function (err) {
@@ -225,19 +227,6 @@
     var button = event.target.querySelector("button[type=submit]");
     var loginInput = byId("account-login-name");
     var passwordInput = byId("account-login-pass");
-    if (window.location.protocol === "http:") {
-      var dialog = byId("http-dialog");
-      if (dialog.open || button.disabled) return;
-      dialog.returnValue = "cancel";
-      if (typeof dialog.showModal !== "function") {
-        showBanner("account-login-banner", "此浏览器无法确认 HTTP 登录，请使用 HTTPS 登录。");
-        return;
-      }
-      dialog.showModal();
-      dialog.querySelector('[value="cancel"]').focus();
-      await new Promise(function (resolve) { dialog.addEventListener("close", resolve, { once: true }); });
-      if (dialog.returnValue !== "send") { button.focus(); return; }
-    }
     var payload = { login: loginInput.value, password: passwordInput.value };
     var idleLabel = button.textContent;
     button.disabled = true;
@@ -247,7 +236,7 @@
       payload.password = "";
       passwordInput.value = "";
       await loginRequest;
-      window.location.assign("/account");
+      window.location.replace("/");
     } catch (err) {
       passwordInput.value = "";
       passwordInput.focus();
@@ -260,7 +249,7 @@
 
   async function createAccount(event) {
     event.preventDefault();
-    if (window.location.protocol !== "https:" || !loggedIn || (accountRole !== "admin" && accountRole !== "owner")) return;
+    if (!loggedIn || (accountRole !== "admin" && accountRole !== "owner")) return;
     clearBanner("account-banner");
     var loginInput = byId("new-account-login");
     var passwordInput = byId("new-account-password");
@@ -306,7 +295,7 @@
     try {
       await request("/v1/account/web/logout", { method: "POST", write: true, authenticated: true });
       clearAccountData();
-      window.location.assign("/account/login");
+      window.location.replace("/");
     } catch (err) {
       button.disabled = false;
       showBanner("account-banner", err.message || "退出失败，请刷新页面后重试。");
@@ -318,9 +307,7 @@
     if (loginForm) {
       if (window.location.protocol === "http:") {
         byId("http-origin").textContent = window.location.origin;
-        byId("http-confirm-origin").textContent = window.location.origin;
         byId("http-notice").hidden = false;
-        document.querySelector(".account-login-foot a").parentElement.hidden = true;
       }
       loginForm.addEventListener("submit", submitLogin);
       loginForm.querySelector("button[type=submit]").disabled = false;

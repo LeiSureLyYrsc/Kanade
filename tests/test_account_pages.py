@@ -45,15 +45,27 @@ def web(app):
         yield client
 
 
-def test_account_page_requires_live_account_session(web, monkeypatch):
-    def unauthorized(_request, _db):
-        raise HTTPException(status_code=401, detail={"code": "web_session_invalid"})
-
-    monkeypatch.setattr(admin_web_auth, "get_web_account", unauthorized)
-    response = web.get("/account", follow_redirects=False)
+@pytest.mark.parametrize("path", ["/login", "/account", "/account/login"])
+def test_legacy_entry_redirects_to_portal(web, path):
+    response = web.get(path, follow_redirects=False)
     assert response.status_code == 303
-    assert response.headers["location"] == "/account/login"
-    assert "Cache-Control" in response.headers
+    assert response.headers["location"] == "/"
+
+
+@pytest.mark.parametrize("guard_status,expected", [(401, 303), (403, 403), (200, 200)])
+def test_ice_settings_access(web, monkeypatch, guard_status, expected):
+    from kanade.api import ice_pages
+
+    def guard(request, db):
+        if guard_status != 200:
+            raise HTTPException(status_code=guard_status)
+        return SimpleNamespace(role="admin")
+
+    monkeypatch.setattr(ice_pages, "get_web_admin", guard)
+    response = web.get("/admin/ice", follow_redirects=False)
+    assert response.status_code == expected
+    if expected == 303:
+        assert response.headers["location"] == "/"
 
 
 @pytest.mark.parametrize("role", ["user", "admin", "owner"])
@@ -61,7 +73,7 @@ def test_live_account_roles_receive_account_shell(web, monkeypatch, role):
     user = SimpleNamespace(id=f"account-{role}", login=f"{role}@example.test", role=role)
     monkeypatch.setattr(admin_web_auth, "get_web_account", lambda _request, _db: user)
 
-    response = web.get("/account")
+    response = web.get("/", follow_redirects=False)
     assert response.status_code == 200
     assert "我的设备" in response.text
     assert "account.js" in response.text
@@ -69,24 +81,15 @@ def test_live_account_roles_receive_account_shell(web, monkeypatch, role):
     assert "Cache-Control" in response.headers
 
 
-def test_account_login_redirects_existing_account_session(web, monkeypatch):
-    user = SimpleNamespace(id="account-user", login="user@example.test", role="user")
-    monkeypatch.setattr(admin_web_auth, "get_web_account", lambda _request, _db: user)
-
-    response = web.get("/account/login", follow_redirects=False)
-    assert response.status_code == 303
-    assert response.headers["location"] == "/account"
-
-
 def test_account_login_shell_is_public_but_same_origin_and_clear_about_roles(web, monkeypatch):
     def unauthorized(_request, _db):
         raise HTTPException(status_code=401)
 
     monkeypatch.setattr(admin_web_auth, "get_web_account", unauthorized)
-    response = web.get("/account/login")
+    response = web.get("/", follow_redirects=False)
     assert response.status_code == 200
     assert "Kanade · 账户登录" in response.text
-    assert 'href="/login"' in response.text
+    assert 'href="/login"' not in response.text
     assert "原生 PIN 仍在 Foundation 面板输入" in response.text
     assert "https://" not in response.text
     assert "Content-Security-Policy" in response.headers
@@ -101,11 +104,14 @@ def test_account_assets_are_csp_protected_and_html_is_not_publicly_fetchable(web
         assert "'self'" in response.headers["Content-Security-Policy"]
     css = web.get("/web/account.css").text
     assert "[hidden] { display: none !important; }" in css
-    for name in ("account.html", "account-login.html"):
+    for name in ("account.html", "account-login.html", "login.html", "login.js"):
         assert web.get("/web/" + name).status_code == 404
 
 
 def test_account_ui_uses_contract_and_keeps_credentials_out_of_browser_storage():
+    ice = (WEB_DIR / "admin.js").read_text(encoding="utf-8")
+    assert "/v1/account/web/session" in ice and "/v1/account/web/logout" in ice
+    assert "/v1/admin/web/" not in ice
     script = (WEB_DIR / "account.js").read_text(encoding="utf-8")
     shell = (WEB_DIR / "account.html").read_text(encoding="utf-8")
     login = (WEB_DIR / "account-login.html").read_text(encoding="utf-8")
@@ -135,7 +141,7 @@ def test_account_page_has_only_same_origin_assets_and_owner_scoped_admin_option(
     assert 'src="/web/account.js"' in shell
     assert 'id="new-account-admin-option" hidden' in shell
     assert 'id="rail-admin-link" href="/admin/ice" hidden' in shell
-    assert 'href="/login"' in login
+    assert 'href="/login"' not in login
 
 
 def test_account_html_uses_valid_scoped_ids():
@@ -156,17 +162,17 @@ def test_account_html_uses_valid_scoped_ids():
     assert len(parser.ids) == len(set(parser.ids))
 
 
-@pytest.mark.parametrize("scheme,decision,expected", [("http:", "cancel", 0), ("http:", "send", 1), ("https:", "none", 1)])
-def test_login_transport_confirmation(scheme, decision, expected):
+@pytest.mark.parametrize("scheme", ["http:", "https:"])
+def test_single_step_login(scheme):
     """Exercise the shipped handlers with DOM/fetch doubles; send no real credentials."""
     node = shutil.which("node")
     if not node:
         pytest.skip("Node required for JS interaction test")
     harness = r'''
 const assert = require('node:assert/strict');
-const [file, protocol, decision, expected] = process.argv.slice(1);
+const [file, protocol] = process.argv.slice(1);
 const origin = protocol + '//lan.example:8090';
-global.window = {location:{protocol, origin, assign(){}}};
+global.window = {location:{protocol, origin, replace(path){assert.equal(path,"/")}}};
 const nodes = {}, posts = [];
 function el(id) { return nodes[id] ||= {hidden:true, value:'sample', focus(){this.focused=true},
   addEventListener(name, fn){this[name]=fn}, querySelector: el, showModal(){this.open=true}}; }
@@ -177,38 +183,37 @@ require(file);
 (async()=>{
   const form=el('account-login-form'), dialog=el('http-dialog');
   const result=form.submit({preventDefault(){},target:form});
-  if(protocol==='http:') {
-    assert.equal(posts.length,0); assert.equal(el('http-origin').textContent,origin);
-    assert.equal(el('http-confirm-origin').textContent,origin); assert.equal(dialog.open,true);
-    assert.equal(dialog.returnValue,'cancel'); assert.equal(el('[value="cancel"]').focused,true);
-    dialog.returnValue=decision; dialog.close();
-  } else {assert.equal(dialog.open,undefined);assert.equal(el('http-notice').hidden,true)}
-  await result; assert.equal(posts.length,Number(expected));
+  assert.equal(dialog.open,undefined);
+  assert.equal(el('http-notice').hidden,protocol!=='http:');
+  await result; assert.equal(posts.length,1);
   if(posts.length) {const [path,o]=posts[0];assert.equal(path,'/v1/account/web/login');
     assert.equal(o.method,'POST'); assert.equal(o.mode,'same-origin');assert.equal(o.redirect,'error')}
 })().catch(err=>{console.error(err);process.exitCode=1});
 '''
-    subprocess.run([node, "-e", harness, str(WEB_DIR / "account.js"), scheme, decision, str(expected)], check=True)
+    subprocess.run([node, "-e", harness, str(WEB_DIR / "account.js"), scheme], check=True)
 
 
-@pytest.mark.parametrize("role", ["admin", "owner"])
-def test_http_privileged_account_stays_read_only(role):
+@pytest.mark.parametrize("scheme", ["http:", "https:"])
+@pytest.mark.parametrize("role", ["user", "admin", "owner"])
+def test_settings_follow_role_not_scheme(role, scheme):
     node = shutil.which("node")
     if not node:
         pytest.skip("Node required for JS interaction test")
     harness = r'''
-const assert=require('node:assert/strict'); const [file,role]=process.argv.slice(1);
+const assert=require('node:assert/strict'); const [file,role,protocol]=process.argv.slice(1);
 const nodes={}, calls=[];
-function el(id){return nodes[id]||={hidden:true,setAttribute(){},addEventListener(n,f){this[n]=f}}}
-global.window={location:{protocol:'http:'}};
-global.document={readyState:'complete',getElementById:id=>id==='account-login-form'?null:el(id)};
+function el(id){return nodes[id]||={hidden:true,appendChild(){},setAttribute(){},addEventListener(n,f){this[n]=f}}}
+global.window={location:{protocol}};
+global.document={createElement:()=>({appendChild(){}}),readyState:'complete',getElementById:id=>id==='account-login-form'?null:el(id)};
 global.fetch=async path=>{calls.push(path);return {status:200,ok:true,json:async()=>path.endsWith('/session')?
-  {login:'viewer',role,csrf_token:'example'}:{installations:[]}}};
+  {login:'viewer',role,csrf_token:'example'}:{installations:[],accounts:[]}}};
 require(file);
 setImmediate(async()=>{
-  assert.equal(el('account-login').textContent,'viewer');assert.equal(el('account-management').hidden,true);
-  assert.equal(el('rail-admin-link').hidden,true);assert.equal(el('http-account-note').hidden,false);
-  await el('account-create-form').submit({preventDefault(){}});
-  assert.deepEqual(calls,['/v1/account/web/session','/v1/account/web/installations']);
+  assert.equal(el('account-login').textContent,'viewer');assert.equal(el('account-management').hidden,role==='user');
+  assert.equal(el('rail-admin-link').hidden,role==='user');
+  assert.equal(el('rail-accounts-link').hidden,role==='user');
+  assert.equal(el('new-account-admin-option').hidden,role!=='owner');
+  assert.equal(calls.includes('/v1/admin/accounts'),role!=='user');
+  assert.equal(calls.filter(p=>p.endsWith('/session')).length,1);
 });'''
-    subprocess.run([node, "-e", harness, str(WEB_DIR / "account.js"), role], check=True)
+    subprocess.run([node, "-e", harness, str(WEB_DIR / "account.js"), role, scheme], check=True)

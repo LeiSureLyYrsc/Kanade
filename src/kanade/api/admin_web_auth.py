@@ -2,26 +2,24 @@
 
 Mounted by the application as ``/v1`` + this router.  This is the browser
 login for the WebUI (KANADE-WEBUI.md section 1): a short-lived, server-side
-revocable admin session carried in a ``__Host-`` cookie -- never a bearer or
+revocable portal session carried in a host-only cookie -- never a bearer or
 refresh token, and never a device identity.  A web session can administer
 service/node configuration but can never satisfy the device-bound checks of
 ``/v1/sessions/*`` and can never mint device or session credentials.
 
 Wire contract::
 
-    POST /admin/web/login     {"login": str, "password": str}      -> 204
-        (sets ``__Host-kanade_admin``; Secure, HttpOnly, SameSite=strict)
-    GET  /admin/web/session                                        -> 200
-        {"csrf_token": str}
-    POST /admin/web/logout                                         -> 204
+    POST /account/web/login   {"login": str, "password": str}      -> 204
+        (HTTPS: __Host-kanade_account; HTTP: kanade_lan_account)
+    GET  /account/web/session                                      -> 200
+        {"login": str, "role": str, "csrf_token": str}
+    POST /account/web/logout                                       -> 204
         (revokes the session server side and clears the cookie)
 
 Security properties:
 
-* Login and every write are refused unless the request is HTTPS **and**
-  carries an ``Origin`` header exactly equal to the request origin (plain
-  HTTP is refused except for account login/logout on an instance with
-  ``KANADE_ALLOW_HTTP_ACCOUNT_LOGIN=1``). LAN sessions cannot administer the service.
+* Login and every browser write require exactly one matching Origin header.
+  HTTP does not protect credentials against network interception.
   Writes authenticated by the cookie
   additionally require the ``X-CSRF-Token`` header to match the
   session-bound derived CSRF token (HMAC over the stored session digest, so
@@ -30,9 +28,8 @@ Security properties:
 * Login reuses ``kanade.api.auth.verify_password_credentials``: the account
   lockout and per-source-address password-spraying counters are shared with
   ``POST /auth/login``; a successful web login issues **no** token pair.
-* Account and administrator browser sessions use distinct cookie namespaces
-  and token-purpose markers. Administrator sessions are checked against the
-  user's current role on every request.
+* Only origin-bound portal tokens are accepted. Authorization uses the user's
+  current role on every request, and a change from the issued role requires login.
 * The stored row is keyed by the SHA-256 digest of the session token; the
   plaintext exists once in the issuing ``Set-Cookie`` header.  Logout revokes
   the row; expiry and revocation are enforced on every read.
@@ -46,8 +43,8 @@ Helpers exported for the other configuration lanes:
 * :func:`resolve_config_admin` / :func:`require_config_admin` -- accept
   **either** the web session cookie **or** the historical
   device-bound-token-plus-admin check, so existing sidecars keep working.
-* :func:`require_config_admin_write` -- as above, plus secure-origin, CSRF and
-  ``X-CSRF-Token`` enforcement for cookie-authenticated writes.
+* :func:`require_config_admin_write` -- as above, plus same-origin and
+  session-bound CSRF enforcement for cookie-authenticated writes.
 """
 
 from __future__ import annotations
@@ -55,7 +52,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
-import os
 import re
 import secrets
 from dataclasses import dataclass
@@ -96,12 +92,10 @@ router = APIRouter(tags=["admin-web"])
 
 #: The ``__Host-`` prefix forces Secure + Path=/ + no Domain in conforming
 #: agents; the cookie is only ever set or cleared with those attributes.
-COOKIE_NAME = "__Host-kanade_admin"
 ACCOUNT_COOKIE_NAME = "__Host-kanade_account"
+COOKIE_NAME = ACCOUNT_COOKIE_NAME  # Compatibility export, not a separate credential.
 LAN_COOKIE_NAME = "kanade_lan_account"
 
-_ADMIN_TOKEN_PREFIX = "kanade_admin_"
-_ACCOUNT_TOKEN_PREFIX = "kanade_account_"
 
 
 def _error(status_code: int, code: str, message: str) -> HTTPException:
@@ -154,39 +148,23 @@ def _request_origin(request: Request) -> str | None:
     return f"{scheme}://{host}"
 
 
-def _lan_origin(request: Request) -> str | None:
-    if request.scope["scheme"] != "http" or os.environ.get("KANADE_ALLOW_HTTP_ACCOUNT_LOGIN") != "1":
-        return None
-    return _request_origin(request)
+def _cookie_name(request: Request) -> str:
+    return ACCOUNT_COOKIE_NAME if request.scope["scheme"] == "https" else LAN_COOKIE_NAME
 
 
-def _lan_prefix(origin: str) -> str:
-    return "kanade_lan_" + hashlib.sha256(origin.encode()).hexdigest() + "_"
+def _portal_prefix(origin: str) -> str:
+    return "kanade_portal_" + hashlib.sha256(origin.encode()).hexdigest() + "_"
 
 
-def _require_secure_same_origin(request: Request, *, account: bool = False) -> None:
-    """Require an exact Origin and HTTPS (or explicit account-only LAN mode).
-
-    Browsers attach ``Origin`` to every cross-site POST and every same-site
-    fetch, so an absent or divergent header means either a non-browser client
-    (which must use the historical device-token path) or a cross-site attempt.
-    Localhost is never implicitly trusted.
-    """
-
-    lan = _lan_origin(request) if account else None
-    if request.scope["scheme"] != "https" and not lan:
-        raise _error(
-            status.HTTP_403_FORBIDDEN,
-            "insecure_origin",
-            "administrative writes require HTTPS",
-        )
-    expected = lan or _request_origin(request)
-    if request.headers.getlist("origin") != [expected]:
+def _require_same_origin(request: Request) -> str:
+    expected = _request_origin(request)
+    if not expected or request.headers.getlist("origin") != [expected]:
         raise _error(
             status.HTTP_403_FORBIDDEN,
             "origin_mismatch",
             "request origin does not match the administrative origin",
         )
+    return expected
 
 
 # --------------------------------------------------------------------------- #
@@ -196,7 +174,7 @@ def _require_secure_same_origin(request: Request, *, account: bool = False) -> N
 
 @dataclass
 class WebSessionPrincipal:
-    """A live admin web session plus its owning user and stored row."""
+    """A live portal session plus its owning user and stored row."""
 
     user: identity_store.User
     session: AdminWebSession
@@ -226,84 +204,54 @@ class AccountAdminPrincipal:
 def _resolve_web_session(
     request: Request,
     db: Session,
-    *,
-    cookie_name: str = COOKIE_NAME,
-    purpose: Literal["admin", "account"] = "admin",
 ) -> Optional[WebSessionPrincipal]:
-    """Resolve the cookie to a live admin session, or ``None``.
+    """Resolve a valid origin-bound portal cookie for any enabled account."""
 
-    A disabled or non-admin owner, an expired row and a revoked row all
-    resolve to ``None`` without revealing which case applied.
-    """
-
-    prefix = _ACCOUNT_TOKEN_PREFIX
     origin = _request_origin(request)
     if not origin or (request.method in ("GET", "HEAD") and request.headers.getlist("origin") not in ([], [origin])):
         return None
-    if request.scope["scheme"] != "https":
-        lan = _lan_origin(request) if purpose == "account" else None
-        if not lan:
-            return None
-        cookie_name, prefix = LAN_COOKIE_NAME, _lan_prefix(lan)
-    token = request.cookies.get(cookie_name)
-    if not token:
+    token = request.cookies.get(_cookie_name(request))
+    prefix = _portal_prefix(origin)
+    if not token or not token.startswith(prefix):
         return None
-    # Cookie names are not an authorization boundary: ensure the bearer itself
-    # carries the intended purpose and issuance role.
-    if purpose == "account":
-        if not token.startswith(prefix):
-            return None
-        issued_role = token[len(prefix) :].partition("_")[0]
-    elif token.startswith(_ACCOUNT_TOKEN_PREFIX):
-        return None
-    elif token.startswith(_ADMIN_TOKEN_PREFIX):
-        issued_role = token[len(_ADMIN_TOKEN_PREFIX) :].partition("_")[0]
-    elif token.startswith("kanade_"):
-        return None
-    else:
-        # Compatibility with admin cookies minted before token purposes were
-        # added. Legacy cookies are admin-only and cannot be promoted to owner.
-        issued_role = None
     row = db.get(AdminWebSession, hash_admin_web_token(token))
     if row is None or row.revoked_at is not None or row.expires_at <= now_seconds():
         return None
     user = db.get(identity_store.User, row.user_id)
     if user is None or user.disabled_at is not None:
         return None
-    if purpose == "admin" and not _is_admin_role(user.role):
+    if not token.startswith(prefix + user.role + "_"):
         return None
-    if purpose == "account" and user.role not in (
+    if user.role not in (
         identity_store.ROLE_USER,
         identity_store.ROLE_ADMIN,
         identity_store.ROLE_OWNER,
     ):
         return None
-    if issued_role is not None and issued_role != user.role:
-        return None
-    if purpose == "admin" and issued_role is None and user.role != identity_store.ROLE_ADMIN:
-        return None
     return WebSessionPrincipal(user=user, session=row)
 
 
 def get_web_admin(request: Request, db: Session) -> identity_store.User:
-    """Resolve the admin web session cookie to the admin user, else raise 401.
+    """Resolve an administrator's portal session (401 absent, 403 ordinary user).
 
     Exported for server-guarded configuration pages (``/admin/ice``) so the
     page layer and the JSON API share exactly one session interpretation.
     """
 
-    principal = _resolve_web_session(request, db)
-    if principal is None:
-        raise _unauthorized("web_session_invalid", "admin web session is not valid")
-    return principal.user
+    user = get_web_account(request, db)
+    _require_admin_role(user)
+    return user
+
+
+def _require_admin_role(user: identity_store.User) -> None:
+    if not _is_admin_role(user.role):
+        raise _error(403, "admin_required", "administrator role required")
 
 
 def get_web_account(request: Request, db: Session) -> identity_store.User:
     """Resolve an account web cookie to its current, enabled user."""
 
-    principal = _resolve_web_session(
-        request, db, cookie_name=ACCOUNT_COOKIE_NAME, purpose="account"
-    )
+    principal = _resolve_web_session(request, db)
     if principal is None:
         raise _unauthorized("web_session_invalid", "account web session is not valid")
     return principal.user
@@ -333,6 +281,7 @@ def resolve_config_admin(request: Request, db: Session) -> ConfigAdminPrincipal:
 
     web = _resolve_web_session(request, db)
     if web is not None:
+        _require_admin_role(web.user)
         return ConfigAdminPrincipal(user=web.user, via="web", web=web)
 
     device = _resolve_bearer_device(request, db)
@@ -345,7 +294,7 @@ def resolve_config_admin(request: Request, db: Session) -> ConfigAdminPrincipal:
             )
         return ConfigAdminPrincipal(user=device.user, via="device")
 
-    if request.cookies.get(COOKIE_NAME):
+    if request.cookies.get(_cookie_name(request)):
         # A cookie was presented but did not resolve: say so, safely.
         raise _unauthorized("web_session_invalid", "admin web session is not valid")
     raise _unauthorized(
@@ -376,15 +325,15 @@ def require_config_admin_write(
 ) -> ConfigAdminPrincipal:
     """Write dependency: identity plus CSRF and exact same-origin enforcement.
 
-    Cookie-authenticated writes must come from a secure context with an exact
-    ``Origin`` and a matching ``X-CSRF-Token`` header.  Device-token writes
+    Cookie-authenticated writes require the exact request ``Origin`` and
+    a matching ``X-CSRF-Token`` header on HTTP or HTTPS. Device-token writes
     keep the historical behavior (the bearer alone authorizes them).
     """
 
     principal = _config_admin_dependency(request, db)
     if principal.via != "web":
         return principal
-    _require_secure_same_origin(request)
+    _require_same_origin(request)
     expected = principal.web.csrf_token if principal.web else ""
     candidate = x_csrf_token or ""
     if not hmac.compare_digest(candidate.encode("utf-8"), expected.encode("ascii")):
@@ -406,17 +355,13 @@ def _require_account_admin(
     human-account operations and do not accept machine identity.
     """
 
-    if request.scope["scheme"] != "https":
-        raise _error(403, "insecure_origin", "account management requires HTTPS")
     if request.headers.get("authorization"):
         raise _error(
             status.HTTP_403_FORBIDDEN,
             "human_account_session_required",
             "account management does not accept bearer credentials",
         )
-    web = _resolve_web_session(
-        request, db, cookie_name=ACCOUNT_COOKIE_NAME, purpose="account"
-    )
+    web = _resolve_web_session(request, db)
     if web is None:
         raise _unauthorized("web_session_invalid", "account web session is not valid")
     if not _is_admin_role(web.user.role):
@@ -441,7 +386,7 @@ def require_account_admin_write(
     x_csrf_token: Annotated[Optional[str], Header(alias="X-CSRF-Token")] = None,
 ) -> AccountAdminPrincipal:
     principal = _require_account_admin(request, db)
-    _require_secure_same_origin(request)
+    _require_same_origin(request)
     candidate = x_csrf_token or ""
     if not hmac.compare_digest(
         candidate.encode("utf-8"), principal.web.csrf_token.encode("ascii")
@@ -510,21 +455,25 @@ class AdminAccountCreateIn(BaseModel):
     role: Literal["user", "admin"]
 
 
-@router.post("/admin/web/login", status_code=status.HTTP_204_NO_CONTENT, summary="Start an admin web session")
+@router.post("/admin/web/login", status_code=status.HTTP_204_NO_CONTENT, summary="Start a portal session (administrator compatibility endpoint)")
 def web_login(
     payload: WebLoginIn,
     request: Request,
     db: Annotated[Session, Depends(get_db)],
 ) -> Response:
-    """Password login for the configuration surface; issues **no** bearer tokens.
+    """Role-limited alias for account login; accepts administrator or owner credentials.
 
-    Shares the account/IP throttles with ``POST /auth/login`` and reuses the
-    same constant-time credential verification. Only ``admin`` and ``owner``
-    accounts get a session; success is a ``Secure``/``HttpOnly``/``SameSite=strict``
-    ``__Host-`` cookie plus an empty body.
+    Requires an exact same-origin request on HTTP or HTTPS. Issues the same
+    portal cookie as account login, not a second administrative credential:
+    Secure `__Host-kanade_account` on HTTPS, `kanade_lan_account` on HTTP.
+    Both are host-only, HttpOnly and SameSite=Strict. Returns no bearer token.
     """
 
-    _require_secure_same_origin(request)
+    return _login(payload, request, db, admin_only=True)
+
+
+def _login(payload: WebLoginIn, request: Request, db: Session, *, admin_only: bool) -> Response:
+    origin = _require_same_origin(request)
 
     user = auth_api.verify_password_credentials(
         db, request, login=payload.login, password=payload.password
@@ -540,7 +489,7 @@ def web_login(
             "account_role_invalid",
             "account role is not supported",
         )
-    if not _is_admin_role(user.role):
+    if admin_only and not _is_admin_role(user.role):
         db.commit()
         raise _error(
             status.HTTP_403_FORBIDDEN,
@@ -551,15 +500,15 @@ def web_login(
     # Opportunistic sweep of expired rows keeps the table bounded without a
     # background job; correctness never depends on it.
     db.query(AdminWebSession).filter(AdminWebSession.expires_at <= now_seconds()).delete()
-    _row, token = _issue_web_session(db, user_id=user.id, purpose="admin")
+    token = _issue_web_session(db, user=user, origin=origin)
     db.commit()
 
     reply = Response(status_code=status.HTTP_204_NO_CONTENT)
     reply.set_cookie(
-        COOKIE_NAME,
+        _cookie_name(request),
         token,
         max_age=ADMIN_WEB_SESSION_TTL_SECONDS,
-        secure=True,
+        secure=request.scope["scheme"] == "https",
         httponly=True,
         samesite="strict",
         path="/",
@@ -568,27 +517,21 @@ def web_login(
 
 
 def _issue_web_session(
-    db: Session, *, user_id: str, purpose: Literal["admin", "account"], lan: str | None = None
-) -> tuple[AdminWebSession, str]:
+    db: Session, *, user: identity_store.User, origin: str
+) -> str:
     """Issue a purpose-namespaced cookie using the shared session table."""
 
-    prefix = _ADMIN_TOKEN_PREFIX if purpose == "admin" else _ACCOUNT_TOKEN_PREFIX
-    if lan:
-        prefix = _lan_prefix(lan)
-    user = db.get(identity_store.User, user_id)
-    if user is None:
-        raise ValueError("web session user no longer exists")
-    token = prefix + user.role + "_" + secrets.token_urlsafe(32)
+    token = _portal_prefix(origin) + user.role + "_" + secrets.token_urlsafe(32)
     issued_at = now_seconds()
     row = AdminWebSession(
         token_hash=hash_admin_web_token(token),
-        user_id=user_id,
+        user_id=user.id,
         issued_at=issued_at,
         expires_at=issued_at + ADMIN_WEB_SESSION_TTL_SECONDS,
     )
     db.add(row)
     db.flush()
-    return row, token
+    return token
 
 
 @router.get("/admin/web/session", response_model=WebSessionOut, summary="Describe the current admin web session")
@@ -596,50 +539,16 @@ def web_session(
     request: Request,
     db: Annotated[Session, Depends(get_db)],
 ) -> WebSessionOut:
-    """Return the session-bound CSRF token; 401 when the session is not live."""
+    """Return the shared portal CSRF token for an administrator or owner.
+
+    Returns 401 without a valid session and 403 for a signed-in ordinary user.
+    """
 
     principal = _resolve_web_session(request, db)
     if principal is None:
         raise _unauthorized("web_session_invalid", "admin web session is not valid")
+    _require_admin_role(principal.user)
     return WebSessionOut(csrf_token=principal.csrf_token)
-
-
-@router.post("/admin/web/logout", status_code=status.HTTP_204_NO_CONTENT, summary="Revoke the current admin web session")
-def web_logout(
-    request: Request,
-    db: Annotated[Session, Depends(get_db)],
-    x_csrf_token: Annotated[Optional[str], Header(alias="X-CSRF-Token")] = None,
-) -> Response:
-    """Idempotent logout: revoke the stored session row and clear the cookie.
-
-    A *live* session must prove same-origin intent exactly like any other
-    write (HTTPS, exact ``Origin``, matching ``X-CSRF-Token``); without those
-    the session is left untouched.  With no live session the call is a no-op
-    ``204`` and still instructs the agent to drop any stale cookie.  The
-    clearing ``Set-Cookie`` repeats every ``__Host-`` attribute so conforming
-    agents actually match and delete the cookie.
-    """
-
-    principal = _resolve_web_session(request, db)
-    if principal is not None:
-        _require_secure_same_origin(request)
-        candidate = x_csrf_token or ""
-        if not hmac.compare_digest(
-            candidate.encode("utf-8"), principal.csrf_token.encode("ascii")
-        ):
-            raise _error(
-                status.HTTP_403_FORBIDDEN,
-                "csrf_token_invalid",
-                "X-CSRF-Token header is missing or does not match this session",
-            )
-        principal.session.revoked_at = now_seconds()
-        db.commit()
-
-    reply = Response(status_code=status.HTTP_204_NO_CONTENT)
-    reply.delete_cookie(
-        COOKIE_NAME, path="/", secure=True, httponly=True, samesite="strict"
-    )
-    return reply
 
 
 @router.post(
@@ -652,40 +561,15 @@ def account_web_login(
     request: Request,
     db: Annotated[Session, Depends(get_db)],
 ) -> Response:
-    """Start a same-origin browser session without issuing access tokens."""
+    """Sign in any supported role on HTTP or HTTPS with an exact matching Origin.
 
-    _require_secure_same_origin(request, account=True)
-    lan = _lan_origin(request)
-    user = auth_api.verify_password_credentials(
-        db, request, login=payload.login, password=payload.password
-    )
-    if user.role not in (
-        identity_store.ROLE_USER,
-        identity_store.ROLE_ADMIN,
-        identity_store.ROLE_OWNER,
-    ):
-        db.commit()
-        raise _error(
-            status.HTTP_403_FORBIDDEN,
-            "account_role_invalid",
-            "account role is not supported",
-        )
+    Success sets a host-only, HttpOnly, SameSite=Strict portal cookie for `/`:
+    Secure `__Host-kanade_account` on HTTPS or `kanade_lan_account` on HTTP.
+    This session also authorizes role-permitted administrative operations; it
+    cannot be used at another origin or as a native bearer token.
+    """
 
-    db.query(AdminWebSession).filter(AdminWebSession.expires_at <= now_seconds()).delete()
-    _row, token = _issue_web_session(db, user_id=user.id, purpose="account", lan=lan)
-    db.commit()
-
-    reply = Response(status_code=status.HTTP_204_NO_CONTENT)
-    reply.set_cookie(
-        LAN_COOKIE_NAME if lan else ACCOUNT_COOKIE_NAME,
-        token,
-        max_age=ADMIN_WEB_SESSION_TTL_SECONDS,
-        secure=not lan,
-        httponly=True,
-        samesite="strict",
-        path="/",
-    )
-    return reply
+    return _login(payload, request, db, admin_only=False)
 
 
 @router.get(
@@ -697,9 +581,8 @@ def account_web_session(
     request: Request,
     db: Annotated[Session, Depends(get_db)],
 ) -> AccountWebSessionOut:
-    principal = _resolve_web_session(
-        request, db, cookie_name=ACCOUNT_COOKIE_NAME, purpose="account"
-    )
+    """Return the signed-in login, current role and CSRF token for portal writes."""
+    principal = _resolve_web_session(request, db)
     if principal is None:
         raise _unauthorized("web_session_invalid", "account web session is not valid")
     return AccountWebSessionOut(
@@ -709,6 +592,7 @@ def account_web_session(
     )
 
 
+@router.post("/admin/web/logout", status_code=status.HTTP_204_NO_CONTENT, summary="Revoke the shared portal session (compatibility endpoint)")
 @router.post(
     "/account/web/logout",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -719,11 +603,13 @@ def account_web_logout(
     db: Annotated[Session, Depends(get_db)],
     x_csrf_token: Annotated[Optional[str], Header(alias="X-CSRF-Token")] = None,
 ) -> Response:
-    _require_secure_same_origin(request, account=True)
-    lan = _lan_origin(request)
-    principal = _resolve_web_session(
-        request, db, cookie_name=ACCOUNT_COOKIE_NAME, purpose="account"
-    )
+    """Sign out of both account and administrative surfaces and clear the portal cookie.
+
+    Both logout paths require an exact matching Origin on HTTP or HTTPS. A live
+    session additionally requires its X-CSRF-Token; success revokes it server-side.
+    """
+    _require_same_origin(request)
+    principal = _resolve_web_session(request, db)
     if principal is not None:
         candidate = x_csrf_token or ""
         if not hmac.compare_digest(
@@ -739,7 +625,7 @@ def account_web_logout(
 
     reply = Response(status_code=status.HTTP_204_NO_CONTENT)
     reply.delete_cookie(
-        LAN_COOKIE_NAME if lan else ACCOUNT_COOKIE_NAME, path="/", secure=not lan,
+        _cookie_name(request), path="/", secure=request.scope["scheme"] == "https",
         httponly=True, samesite="strict"
     )
     return reply

@@ -13,6 +13,13 @@ Kanade has three account roles:
   installations or broader rights over another user's devices; API rights and
   foreign-key ownership of hosts remain separate.
 
+All three roles sign in at `/` using the same form. Admins and the owner open
+account and ICE settings from inside the portal without a second login. On
+both HTTP and HTTPS, privileged actions check the current server-side role
+and a browser write requires the session's CSRF token. Signing out from
+either view signs out of the entire portal. After upgrading from the prior
+split-login version, sign in once again; no accounts need to be recreated.
+
 ## Fresh database
 
 After migrations, create the first owner from a trusted interactive terminal:

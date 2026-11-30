@@ -1963,7 +1963,7 @@
     },
     "/v1/account/web/login": {
       "post": {
-        "description": "Start a same-origin browser session without issuing access tokens.",
+        "description": "Sign in any supported role on HTTP or HTTPS with an exact matching Origin.\n\nSuccess sets a host-only, HttpOnly, SameSite=Strict portal cookie for `/`:\nSecure `__Host-kanade_account` on HTTPS or `kanade_lan_account` on HTTP.\nThis session also authorizes role-permitted administrative operations; it\ncannot be used at another origin or as a native bearer token.",
         "operationId": "account_web_login_v1_account_web_login_post",
         "requestBody": {
           "content": {
@@ -1998,6 +1998,7 @@
     },
     "/v1/account/web/logout": {
       "post": {
+        "description": "Sign out of both account and administrative surfaces and clear the portal cookie.\n\nBoth logout paths require an exact matching Origin on HTTP or HTTPS. A live\nsession additionally requires its X-CSRF-Token; success revokes it server-side.",
         "operationId": "account_web_logout_v1_account_web_logout_post",
         "parameters": [
           {
@@ -2040,6 +2041,7 @@
     },
     "/v1/account/web/session": {
       "get": {
+        "description": "Return the signed-in login, current role and CSRF token for portal writes.",
         "operationId": "account_web_session_v1_account_web_session_get",
         "responses": {
           "200": {
@@ -2467,7 +2469,7 @@
     },
     "/v1/admin/web/login": {
       "post": {
-        "description": "Password login for the configuration surface; issues **no** bearer tokens.\n\nShares the account/IP throttles with ``POST /auth/login`` and reuses the\nsame constant-time credential verification. Only ``admin`` and ``owner``\naccounts get a session; success is a ``Secure``/``HttpOnly``/``SameSite=strict``\n``__Host-`` cookie plus an empty body.",
+        "description": "Role-limited alias for account login; accepts administrator or owner credentials.\n\nRequires an exact same-origin request on HTTP or HTTPS. Issues the same\nportal cookie as account login, not a second administrative credential:\nSecure `__Host-kanade_account` on HTTPS, `kanade_lan_account` on HTTP.\nBoth are host-only, HttpOnly and SameSite=Strict. Returns no bearer token.",
         "operationId": "web_login_v1_admin_web_login_post",
         "requestBody": {
           "content": {
@@ -2494,7 +2496,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Start an admin web session",
+        "summary": "Start a portal session (administrator compatibility endpoint)",
         "tags": [
           "admin-web"
         ]
@@ -2502,8 +2504,8 @@
     },
     "/v1/admin/web/logout": {
       "post": {
-        "description": "Idempotent logout: revoke the stored session row and clear the cookie.\n\nA *live* session must prove same-origin intent exactly like any other\nwrite (HTTPS, exact ``Origin``, matching ``X-CSRF-Token``); without those\nthe session is left untouched.  With no live session the call is a no-op\n``204`` and still instructs the agent to drop any stale cookie.  The\nclearing ``Set-Cookie`` repeats every ``__Host-`` attribute so conforming\nagents actually match and delete the cookie.",
-        "operationId": "web_logout_v1_admin_web_logout_post",
+        "description": "Sign out of both account and administrative surfaces and clear the portal cookie.\n\nBoth logout paths require an exact matching Origin on HTTP or HTTPS. A live\nsession additionally requires its X-CSRF-Token; success revokes it server-side.",
+        "operationId": "account_web_logout_v1_admin_web_logout_post",
         "parameters": [
           {
             "in": "header",
@@ -2537,7 +2539,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Revoke the current admin web session",
+        "summary": "Revoke the shared portal session (compatibility endpoint)",
         "tags": [
           "admin-web"
         ]
@@ -2545,7 +2547,7 @@
     },
     "/v1/admin/web/session": {
       "get": {
-        "description": "Return the session-bound CSRF token; 401 when the session is not live.",
+        "description": "Return the shared portal CSRF token for an administrator or owner.\n\nReturns 401 without a valid session and 403 for a signed-in ordinary user.",
         "operationId": "web_session_v1_admin_web_session_get",
         "responses": {
           "200": {

@@ -130,7 +130,7 @@ def test_init_admin_creates_owner_web_login_and_rerun_is_idempotent(
 
     with TestClient(app, base_url="https://admin.example.test") as client:
         response = client.post(
-            "/v1/admin/web/login",
+            "/v1/account/web/login",
             json={"login": "first-admin", "password": password},
             headers={"Origin": "https://admin.example.test"},
         )

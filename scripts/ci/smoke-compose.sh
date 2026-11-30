@@ -82,20 +82,20 @@ compose exec -T app python -m kanade.cli init-admin </dev/null
 echo "==> copying the Caddy internal root CA from the proxy container"
 for attempt in {1..30}; do
   if docker cp "$proxy_id:/data/caddy/pki/authorities/local/root.crt" "$WORK/caddy-root.crt" &&
-     curl --silent --fail --max-time 2 --cacert "$WORK/caddy-root.crt" "$BASE/login" >/dev/null; then break; fi
+     curl --silent --fail --max-time 2 --cacert "$WORK/caddy-root.crt" "$BASE/" >/dev/null; then break; fi
   sleep 1
 done
 
 # Direct in-container loopback is not the trusted bridge gateway. Forging XFP
-# must fail the HTTPS check specifically (not merely authentication or CSRF).
+# must not make an HTTPS Origin match the actual HTTP request.
 compose exec -T app python - <<'PY'
 import http.client
 conn = http.client.HTTPConnection("127.0.0.1", 8000, timeout=5)
-conn.request("POST", "/v1/admin/web/login", '{"login":"probe","password":"unused"}',
+conn.request("POST", "/v1/account/web/login", '{"login":"probe","password":"unused"}',
              {"Content-Type":"application/json", "Origin":"https://localhost",
               "Host":"localhost", "X-Forwarded-Proto":"https"})
 r = conn.getresponse()
-assert r.status == 403 and b'insecure_origin' in r.read()
+assert r.status == 403 and b'origin_mismatch' in r.read()
 PY
 
 code() { # <method> <path> [extra curl args...]
@@ -106,17 +106,23 @@ code() { # <method> <path> [extra curl args...]
 }
 
 echo "==> verifying pages and TLS"
-[ "$(code GET /login)" = 200 ]
-[ "$(code GET /)" = 303 ]
+[ "$(code GET /)" = 200 ]
+for alias in /login /account /account/login /admin/ice; do
+  [ "$(code GET "$alias" -D "$WORK/headers")" = 303 ]
+  tr -d '\r' < "$WORK/headers" | grep -iqx 'location: /'
+done
+for asset in account.css account.js admin.css admin.js; do
+  [ "$(code GET "/web/$asset")" = 200 ]
+done
 
 echo "==> logging in over HTTPS (cookie value is never printed)"
 printf '{"login":"%s","password":"%s"}' "$ADMIN_LOGIN" "$ADMIN_PASSWORD" > "$WORK/login.json"
-[ "$(code POST /v1/admin/web/login \
+[ "$(code POST /v1/account/web/login \
     -H 'Content-Type: application/json' \
     -H "Origin: ${BASE}" \
     --data @"$WORK/login.json" \
     -D "$WORK/login-headers.txt" -c "$WORK/cookies.txt")" = 204 ]
-COOKIE_LINE="$(grep -i '^set-cookie: __Host-kanade_admin=' "$WORK/login-headers.txt")"
+COOKIE_LINE="$(grep -i '^set-cookie: __Host-kanade_account=' "$WORK/login-headers.txt")"
 [ -n "$COOKIE_LINE" ]
 printf '%s' "$COOKIE_LINE" | grep -qi 'Secure'
 printf '%s' "$COOKIE_LINE" | grep -qi 'HttpOnly'
@@ -124,12 +130,31 @@ printf '%s' "$COOKIE_LINE" | grep -qi 'SameSite=strict'
 unset COOKIE_LINE
 
 echo "==> verifying the live session, admin page and assets"
-SESSION_BODY="$(curl --cacert "$WORK/caddy-root.crt" --max-time 15 -fsS -b "$WORK/cookies.txt" "$BASE/v1/admin/web/session")"
-printf '%s' "$SESSION_BODY" | grep -q '"csrf_token"'
+SESSION_BODY="$(curl --cacert "$WORK/caddy-root.crt" --max-time 15 -fsS -b "$WORK/cookies.txt" "$BASE/v1/account/web/session")"
+CSRF="$(jq -er 'select(.role == "owner") | .csrf_token | select(length > 0)' <<<"$SESSION_BODY")"
 unset SESSION_BODY
 
+[ "$(code GET / -b "$WORK/cookies.txt")" = 200 ]
 [ "$(code GET /admin/ice -b "$WORK/cookies.txt")" = 200 ]
-[ "$(code GET /web/admin.js)" = 200 ]
-[ "$(code GET /web/admin.css)" = 200 ]
+[ "$(code PATCH /v1/admin/ice-services/default -b "$WORK/cookies.txt" \
+    -H "Origin: $BASE" -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+    --data '{"stun_enabled":false}')" = 200 ]
+[ "$(code POST /v1/account/web/logout -b "$WORK/cookies.txt" \
+    -H "Origin: $BASE" -H "X-CSRF-Token: $CSRF")" = 204 ]
+# Replay the pre-logout jar: the session is revoked on the server.
+[ "$(code GET /v1/account/web/session -b "$WORK/cookies.txt")" = 401 ]
+[ "$(code GET /v1/admin/ice-servers -b "$WORK/cookies.txt")" = 401 ]
+[ "$(code PATCH /v1/admin/ice-services/default -b "$WORK/cookies.txt" \
+    -H "Origin: $BASE" -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+    --data '{"stun_enabled":true}')" = 401 ]
+[ "$(code GET /admin/ice -b "$WORK/cookies.txt")" = 303 ]
 
-echo "smoke test OK: compose stack serves TLS WebUI with a live admin session"
+# Exercise the same account over the existing plain HTTP loopback mapping.
+BASE="http://127.0.0.1:$KANADE_PORT"
+[ "$(code POST /v1/account/web/login -H "Origin: $BASE" -H 'Content-Type: application/json' \
+    --data @"$WORK/login.json" -D "$WORK/http-headers" -c "$WORK/http-cookies")" = 204 ]
+HTTP_COOKIE="$(grep -i '^set-cookie: kanade_lan_account=' "$WORK/http-headers")"
+[[ "${HTTP_COOKIE,,}" == *httponly* && "${HTTP_COOKIE,,}" == *samesite=strict* && "${HTTP_COOKIE,,}" != *secure* ]]
+[ "$(code GET /admin/ice -b "$WORK/http-cookies")" = 200 ]
+
+echo "smoke test OK: unified portal, proxy trust, ICE write, logout and LAN session"

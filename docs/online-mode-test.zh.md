@@ -1,17 +1,17 @@
 # 在线模式：服务器、串流主机和客户端分别做什么
 
-**Kanade 是独立部署的 HTTPS 服务。** 它处理账号、设备目录、连接授权和会话租约。Sunshine 主机和 Moonlight 客户端分别作为设备连接到它。不要在 Sunshine 主机上为此安装 Kanade 服务器、PostgreSQL 或反向代理，也不要把 Sunshine 管理端口开放到公网。
+**Kanade 是独立部署的在线服务。** 它处理账号、设备目录、连接授权和会话租约。Sunshine 主机和 Moonlight 客户端分别作为设备连接到它。门户支持 HTTP 和 HTTPS，部署者决定是否使用反向代理。不要在 Sunshine 主机上为此安装 Kanade 服务器、PostgreSQL 或反向代理，也不要把 Sunshine 管理端口开放到公网。
 
 | 位置 | 运行什么 | 测试成功时能看到什么 |
 |---|---|---|
-| 服务器 | Kanade API、数据库；域名和 HTTPS 由你现有的外部反向代理提供，Kanade 不自带代理 | 浏览器能用普通测试账号登录 `/account`；普通用户不能访问管理台。 |
+| 服务器 | Kanade API、数据库；是否使用 HTTPS 由部署者决定，Kanade 不自带代理 | 在 `/` 登录；普通用户能查看自己的设备，但不能打开管理员设置。 |
 | Windows 串流主机 | Sunshine Core；主机连接器 `kanade.companion` | 在连接器登记主机后得到设备码；能看到另一个账号发来的申请。该程序不是服务端，也不传输音视频。 |
 | Moonlight 客户机 | 带「在线设备」入口的 Moonlight | 用客户端账号登录同一服务，提交设备码经主机同意后，设备出现在在线列表。 |
 
 ## 先测登录、主机登记和跨账号授权
 
 1. **服务器**：使用匹配本次测试的源代码或已核对的镜像，不要用未经核对的 `:latest`。在独立的测试部署上按 [部署说明](deployment.md) 准备域名、证书和独立的数据库。若用 Docker Compose，从同一版本的源代码根目录使用 `-f docker-compose.yml -f deploy/compose.online-test.yml`；在私有 `--env-file` 中设置 `KANADE_TEST_IMAGE` 指向**已经在该服务器装载或构建并核对**的测试镜像。该覆盖文件使 `app` 和 `migrate` 使用同一镜像，未设置则报错；它不会构建或下载镜像。Python wheel 不是容器镜像。先用 `docker compose … config --images` 核对，再启动测试部署。确认迁移到 `0004_owner_roles`，按 [账号角色说明](account-roles.md) 创建 Owner 和两个普通测试账号。不要对生产数据库试迁移。
-2. **Sunshine 主机**：在 Core Web 面板的「在线模式」保存相同的 HTTPS 服务地址，例如 `https://kanade.example.com:8443`。使用受信任的证书和域名；不要填写 `/account`、`/v1` 或 Sunshine 的管理地址。登录网页只验证人的账号，**不等于主机已登记**。
+2. **Sunshine 主机**：在 Core Web 面板的「在线模式」保存与客户端相同的服务地址，例如 `https://kanade.example.com:8443`。内网直连 HTTP 时填写实际的 `http://主机:端口`，客户端提示明文风险时按需确认。地址不带网页路径或 `/v1`，也不是 Sunshine 的管理地址。登录网页只验证人的账号，**不等于主机已登记**。
 3. 在这台 Windows 主机的 Python 3.12 虚拟环境中安装同一测试版本的 Kanade wheel 与依赖，仅运行其主机连接器。使用自己的 Windows 用户运行，不要启动 ASGI 服务或迁移数据库：
 
    ```powershell

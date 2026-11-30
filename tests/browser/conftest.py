@@ -207,11 +207,11 @@ def page(browser):
 
 
 def _serves_webui(base: str) -> bool:
-    """True when ``/`` (after redirects) serves the WebUI instead of the old 404."""
+    """True when ``/`` serves the WebUI instead of the old 404."""
     import httpx
 
     try:
-        response = httpx.get(base + "/", verify=False, follow_redirects=True, timeout=10)
+        response = httpx.get(base + "/", verify=False, follow_redirects=False, timeout=10)
     except httpx.HTTPError:
         return False
     if response.status_code != 200:

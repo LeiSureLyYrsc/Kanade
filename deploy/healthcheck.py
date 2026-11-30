@@ -44,7 +44,7 @@ def db_ok() -> bool:
 
 def http_ok() -> bool:
     try:
-        status = urllib.request.urlopen(f"http://{HOST}:{PORT}/login", timeout=5).status
+        status = urllib.request.urlopen(f"http://{HOST}:{PORT}/", timeout=5).status
     except Exception:
         return False
     return status == 200

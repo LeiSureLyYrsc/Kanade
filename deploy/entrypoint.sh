@@ -8,8 +8,8 @@
 #
 # Configuration comes from the container environment (docker-compose passes
 # KANADE_DATABASE_URL / KANADE_SECRET directly; never from files in the image).
-# The app refuses admin writes unless the request scheme is https, so uvicorn
-# must honor X-Forwarded-Proto -- but only from the immediate proxy peer.
+# Behind a proxy, use the browser-facing scheme for origin checks and cookie
+# security, accepting forwarding headers only from the immediate proxy peer.
 # For the same-host proxy this is normally the edge bridge gateway. This
 # script validates that KANADE_PROXY_IP is a literal IPv4 and fails closed
 # otherwise. No DNS resolution at startup (avoids the proxy-not-created-yet

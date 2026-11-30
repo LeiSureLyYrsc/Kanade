@@ -130,7 +130,7 @@ def test_web_login_sets_host_cookie_and_creates_no_tokens(
     assert response.content == b""
 
     set_cookie = response.headers["set-cookie"]
-    assert "__Host-kanade_admin=" in set_cookie
+    assert "__Host-kanade_account=" in set_cookie
     assert "Secure" in set_cookie
     assert "HttpOnly" in set_cookie
     assert "SameSite=strict" in set_cookie
@@ -193,23 +193,21 @@ def test_web_login_rejects_cross_site_origin(
     assert response.json()["detail"]["code"] == "origin_mismatch"
 
 
-def test_web_login_rejects_plain_http_non_loopback(admin_app, db: Session, admin_user) -> None:
+def test_web_login_accepts_plain_http_non_loopback(admin_app, db: Session, admin_user) -> None:
     with TestClient(admin_app, base_url="http://admin.example.test") as insecure:
         response = _web_login(insecure, ADMIN_LOGIN, ADMIN_PASSWORD)
-    assert response.status_code == 403
-    assert response.json()["detail"]["code"] == "insecure_origin"
+    assert response.status_code == 204
+    assert "kanade_lan_account=" in response.headers["set-cookie"]
 
 
-def test_web_login_rejects_http_even_on_loopback(admin_app, db: Session, admin_user) -> None:
-    # A spoofable ``Host: localhost`` must not downgrade the HTTPS requirement.
+def test_web_login_accepts_http_on_loopback(admin_app, db: Session, admin_user) -> None:
     with TestClient(admin_app, base_url="http://localhost") as loopback:
         response = loopback.post(
             "/v1/admin/web/login",
             json={"login": ADMIN_LOGIN, "password": ADMIN_PASSWORD},
             headers={"Origin": "http://localhost"},
         )
-    assert response.status_code == 403
-    assert response.json()["detail"]["code"] == "insecure_origin"
+    assert response.status_code == 204
 
 
 # --------------------------------------------------------------------------- #
@@ -275,7 +273,7 @@ def test_logout_revokes_session_and_clears_cookie(
     assert response.status_code == 204, response.text
 
     cleared = response.headers["set-cookie"]
-    assert "kanade_admin=" in cleared
+    assert "kanade_account=" in cleared
     assert "Secure" in cleared
     assert "HttpOnly" in cleared
     assert "SameSite=strict" in cleared
@@ -1011,5 +1009,5 @@ def test_admin_responses_never_carry_secrets_or_tokens(
     for secret in (TURN_SECRET, CLOUDFLARE_BEARER, CLOUDFLARE_KEY_ID):
         assert secret not in blob
     # The admin web session token lives only in the HttpOnly cookie jar.
-    jar = web.cookies.get("__Host-kanade_admin", "")
+    jar = web.cookies.get("__Host-kanade_account", "")
     assert jar and jar not in blob

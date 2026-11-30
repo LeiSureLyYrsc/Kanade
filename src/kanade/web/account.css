@@ -12,11 +12,9 @@
    against those author-level display rules. */
 [hidden] { display: none !important; }
 .http-notice { padding: 14px 16px; margin-bottom: 18px; border-left: 3px solid var(--warn); background: var(--warn-soft); }
-.http-notice h2, #http-dialog h2 { margin: 0; font-size: 16px; }
+.http-notice h2 { margin: 0; font-size: 16px; }
 .http-notice p { margin: 5px 0; font-size: 13px; }
-#http-origin, #http-confirm-origin { font-family: var(--mono); overflow-wrap: anywhere; }
-#http-dialog { max-width: min(26rem, 90vw); border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--card); padding: 24px; }
-#http-dialog::backdrop { background: #23222b99; }
+#http-origin { font-family: var(--mono); overflow-wrap: anywhere; }
 
 .account-body, .account-login-body { min-height: 100vh; }
 .account-body { background: var(--account-wash); }

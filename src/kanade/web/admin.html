@@ -21,7 +21,7 @@
       </div>
     </div>
     <div class="topbar-actions">
-      <a class="btn btn-ghost account-console-link" href="/account">我的账户</a>
+      <a class="btn btn-ghost account-console-link" href="/">我的账户</a>
       <span id="who" class="who" role="status"></span>
       <button id="logout" type="button" class="btn btn-ghost">退出登录</button>
     </div>
@@ -191,7 +191,7 @@
 
     <h3>入口分工</h3>
     <ul>
-      <li>管理员来这里（Kanade 自己的 <code>/</code>）配置 STUN / TURN。</li>
+      <li>管理员和所有者从账户首页进入「ICE 管理」，在这里配置 STUN / TURN。</li>
       <li>主机用户去 Kanade 伴随程序处理云端配对申请；伴随程序只做登录和批准配对，不管 ICE。</li>
       <li>首次原生 PIN 仍在 Foundation 面板输入；Foundation 的 <code>stun_servers</code> 只用于它自己的 NAT 探测，不会配置 Kanade。</li>
     </ul>

@@ -12,7 +12,7 @@
 <body class="account-body">
 <a class="skip-link" href="#account-main">跳到主要内容</a>
 <header class="account-topbar">
-  <a class="account-brand" href="/account" aria-label="Kanade 账户首页">
+  <a class="account-brand" href="/" aria-label="Kanade 账户首页">
     <span class="brand-mark" aria-hidden="true">奏</span>
     <span><strong>Kanade</strong><small>个人连接空间</small></span>
   </a>
@@ -27,7 +27,8 @@
     <span class="rail-label">空间</span>
     <a class="rail-link rail-link-active" href="#account-overview" aria-current="page"><span aria-hidden="true">◉</span> 账户概览</a>
     <a class="rail-link" href="#account-installations"><span aria-hidden="true">⌘</span> 我的设备</a>
-    <a class="rail-link" id="rail-admin-link" href="/admin/ice" hidden><span aria-hidden="true">↗</span> ICE 管理（需管理员登录）</a>
+    <a class="rail-link" id="rail-accounts-link" href="#account-management" hidden><span aria-hidden="true">＋</span> 账户管理</a>
+    <a class="rail-link" id="rail-admin-link" href="/admin/ice" hidden><span aria-hidden="true">↗</span> ICE 管理</a>
     <div class="rail-note">
       <span class="rail-note-dot" aria-hidden="true"></span>
       <p>此空间只展示当前账户自己的设备。</p>
@@ -52,7 +53,7 @@
     </section>
 
     <div id="account-banner" class="banner" role="alert" hidden></div>
-    <p id="http-account-note" class="http-notice" hidden>当前通过未加密的 HTTP 访问，只能查看账户和设备。账户管理与 ICE 管理需要 HTTPS。</p>
+    <p id="http-account-note" class="http-notice" hidden>当前连接使用 HTTP，网络传输未加密。</p>
 
     <section id="account-installations" class="account-panel" aria-labelledby="installations-title">
       <div class="panel-heading">

@@ -76,7 +76,7 @@ def _owner_user(db: Session):
     return user
 
 
-def test_account_login_has_separate_cookie_and_no_bearer_tokens(
+def test_account_login_has_portal_cookie_and_no_bearer_tokens(
     admin_app: FastAPI, db: Session
 ) -> None:
     user = _account_user(db)
@@ -107,15 +107,14 @@ def test_account_login_has_separate_cookie_and_no_bearer_tokens(
         ).scalar_one()
         assert installation_count == 0
 
-        # An account-purpose token is never accepted by the admin session
-        # endpoint or any admin-gated account-management surface.
+        # The browser is signed in, but the user lacks administrative rights.
         admin_session = client.get("/v1/admin/web/session")
-        assert admin_session.status_code == 401
+        assert admin_session.status_code == 403
         assert client.get("/v1/admin/accounts").status_code == 403
     assert user.role == identity_store.ROLE_USER
 
 
-def test_account_login_requires_https_and_exact_origin(admin_app: FastAPI, db: Session) -> None:
+def test_account_login_requires_exact_origin(admin_app: FastAPI, db: Session) -> None:
     _account_user(db)
     with TestClient(admin_app, base_url=ORIGIN) as client:
         bad_origin = client.post(
@@ -132,8 +131,7 @@ def test_account_login_requires_https_and_exact_origin(admin_app: FastAPI, db: S
             json={"login": ACCOUNT_LOGIN, "password": ACCOUNT_PASSWORD},
             headers={"Origin": "http://accounts.example.test"},
         )
-        assert insecure.status_code == 403
-        assert insecure.json()["detail"]["code"] == "insecure_origin"
+        assert insecure.status_code == 204
 
 
 def test_account_session_lists_only_live_owned_installations(
@@ -235,9 +233,15 @@ def test_account_session_uses_current_role_and_disabled_gate(
         db.commit()
         current = client.get("/v1/account/web/session")
         assert current.status_code == 401
-        # A role transition does not transfer a web credential into the new
-        # privilege domain; it fails closed even if the row remains unrevoked.
         assert client.get("/v1/admin/accounts").status_code == 401
+        assert client.get("/v1/admin/ice-services/default").status_code == 401
+        assert _login(client, "/v1/account/web/login", ACCOUNT_LOGIN, ACCOUNT_PASSWORD).status_code == 204
+        assert client.get("/v1/admin/accounts").status_code == 200
+        user.role = identity_store.ROLE_USER
+        db.commit()
+        assert client.get("/v1/admin/accounts").status_code == 401
+        assert _login(client, "/v1/account/web/login", ACCOUNT_LOGIN, ACCOUNT_PASSWORD).status_code == 204
+        assert client.get("/v1/admin/accounts").status_code == 403
 
         identity_store.set_user_disabled(db, user, True)
         db.commit()
@@ -342,8 +346,7 @@ def test_account_management_rejects_user_even_with_other_admin_cookie(
     user = _account_user(db)
 
     with TestClient(admin_app, base_url=ORIGIN) as user_client:
-        # Keep a privileged admin-web cookie and an ordinary account-web cookie
-        # on the same request. Account management must use only account-web.
+        # A new ordinary login replaces the privileged identity in the jar.
         assert _login(
             user_client, "/v1/admin/web/login", ADMIN_LOGIN, ADMIN_PASSWORD
         ).status_code == 204

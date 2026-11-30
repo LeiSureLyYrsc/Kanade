@@ -29,13 +29,13 @@
    docker compose --env-file /secure/kanade.env exec app python -m kanade.cli init-admin
    ```
 
-   然后用浏览器打开 `https://你的域名/account`。Owner 可以创建管理员，管理员可以创建普通用户；这三种身份都不会自动获得别人电脑的连接权。旧安装已存在管理员的，按[账号升级说明](docs/account-roles.md)指定 Owner，不用重建账号。
+   然后用浏览器打开 **Kanade 首页 `/`**，例如 `https://你的域名/` 或内网的 `http://服务器地址:端口/`。所有人只登录一次：普通用户看到自己的设备，Admin 和 Owner 在同一个门户里还会看到账号管理和 ICE 设置。Owner 可以创建管理员，管理员可以创建普通用户；这些角色不自动获得别人的设备权限。旧安装已有管理员的，按[账号升级说明](docs/account-roles.md)指定 Owner，不用重建账号。
 
 ## STUN / TURN：用第三方，还是自己搭？
 
 **STUN 帮两台电脑找到彼此可能用得上的公网地址，不转发画面；TURN 在直连不通时提供中继，会消耗带宽。** 它们都不是网站的 HTTPS 反向代理。Kanade 只把节点地址和临时凭证发给已授权的设备，不替你运行中继。只测账号、登记和授权，不必开 TURN。
 
-用 Owner 或 Admin 访问 **Kanade 的 `/admin/ice`** 配置，别填进 Sunshine 的局域网设置。新安装默认启用 STUN、关闭 TURN Relay；选了提供商也不会自动开启中继。
+用 Owner 或 Admin 在首页登录，进入门户里的 **ICE 管理**（`/admin/ice`），无需再次登录。不要把这些地址填进 Sunshine 的局域网设置。新安装默认启用 STUN、关闭 TURN Relay；选了提供商也不会自动开启中继。
 
 | 你想怎么用 | 怎么配 |
 |---|---|

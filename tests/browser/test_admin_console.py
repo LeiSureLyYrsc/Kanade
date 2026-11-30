@@ -1,19 +1,17 @@
 """Real-browser acceptance tests for the Kanade admin WebUI (opt-in).
 
-All tests drive the landed UI (``src/kanade/web/login.html`` + ``admin.html``)
+All tests drive the landed UI (``src/kanade/web/account-login.html`` + ``admin.html``)
 against the real local app served over HTTPS on an ephemeral loopback port:
 
 * ``/`` and ``/admin/ice`` lead to the login form when unauthenticated, and the
   console shell is never usable without a live session;
-* an ordinary account is refused at login (``admin_required`` banner) and its
-  (absent) cookie is rejected by the config API;
 * an administrator saves the service policy (specific PATCH observed, DB
   effect verified) and adds / edits / deletes custom ICE nodes through the UI,
   including the last-STUN-node guard (delete the last STUN only after adding a
   replacement or turning STUN off);
 * the admin page never calls session-credential ("mint") endpoints;
 * a cross-origin page cannot perform admin writes;
-* the ``__Host-kanade_admin`` cookie is ``Secure``/``HttpOnly``/
+* the ``__Host-kanade_account`` cookie is ``Secure``/``HttpOnly``/
   ``SameSite=strict`` and is NOT accepted by the device API
   (``/v1/sessions/...``), nor replayable as a bearer token;
 * logout through the actual UI button revokes the session server-side.
@@ -46,40 +44,16 @@ MARKER_TURN = "turn:browser-test-%s.invalid:3478?transport=tcp"
 
 def sign_in(page, base: str, login: str, password: str) -> None:
     """Drive the real login form; succeeds only when the console loads."""
-    page.navigate(base + "/login")
-    page.wait_for("!!document.querySelector('#login-pass')")
-    assert ui.fill(page, "login_name", login), "login name field not found"
-    assert ui.fill(page, "login_password", password), "password field not found"
-    assert ui.click(page, "login_submit"), "login submit control not found"
-    # Success navigates to /admin/ice; failure stays on /login with a banner.
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        path = page.eval("location.pathname") or ""
-        banner_shown = page.eval(
-            "var b=document.getElementById('login-banner');"
-            " !!(b && !b.hidden && b.textContent.trim().length)"
-        )
-        if path.rstrip("/").endswith("admin/ice"):
-            return
-        if banner_shown:
-            raise AssertionError("login was refused (banner shown)")
-        time.sleep(0.25)
-    raise AssertionError("login did not reach the admin console in time")
-
-
-def attempt_sign_in(page, base: str, login: str, password: str) -> str:
-    """Attempt a login expected to be refused; return the banner text."""
-    page.navigate(base + "/login")
-    page.wait_for("!!document.querySelector('#login-pass')")
+    page.navigate(base + "/")
+    page.wait_for("!!document.querySelector('#account-login-pass')")
     assert ui.fill(page, "login_name", login)
     assert ui.fill(page, "login_password", password)
     assert ui.click(page, "login_submit")
-    page.wait_for(
-        "(function(){var b=document.getElementById('login-banner');"
-        " return !!(b && !b.hidden && b.textContent.trim().length);})()",
-        timeout=15,
-    )
-    return page.eval("document.getElementById('login-banner').textContent") or ""
+    page.wait_for("location.pathname === '/' && document.querySelector('#rail-admin-link')?.offsetWidth > 0")
+    page.eval("document.querySelector('#rail-admin-link').click()")
+    # The form exists before the first GET renders; editing it earlier races
+    # with renderService restoring the saved policy over the test input.
+    page.wait_for("location.pathname === '/admin/ice' && !!document.querySelector('#svc-revision')?.textContent.trim()")
 
 
 def wait_policy_settled(page) -> None:
@@ -155,8 +129,8 @@ def wait_db(predicate, what: str, timeout: float = 15.0):
 
 def test_root_leads_to_login(page, webapp, screenshot_dir):
     page.navigate(webapp + "/")
-    page.wait_for("!!document.querySelector('#login-pass')")
-    assert (page.eval("location.pathname") or "").rstrip("/").endswith("login")
+    page.wait_for("!!document.querySelector('#account-login-pass')")
+    assert page.eval("location.pathname") == "/"
     page.screenshot(screenshot_dir / "01-login.png")
 
 
@@ -166,11 +140,8 @@ def test_console_shell_requires_session(page, webapp):
 
     # Server-side: /admin/ice never ships the console to a stranger.
     response = httpx.get(webapp + "/admin/ice", verify=False, timeout=15)
-    assert response.status_code in (303, 307, 401, 403), (
-        "unauthenticated /admin/ice was not refused"
-    )
-    if response.status_code in (303, 307):
-        assert "login" in response.headers.get("location", "")
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
 
     # Hardened asset route: HTML shells must NOT be fetchable past the page
     # guard; only CSS/JS ship through /web/* (with the CSP).
@@ -184,26 +155,8 @@ def test_console_shell_requires_session(page, webapp):
     # the login form, never on the console.
     page.navigate(webapp + "/admin/ice")
     page.wait_for(
-        "location.pathname.indexOf('login') !== -1 && !!document.querySelector('#login-pass')",
+        "location.pathname === '/' && !!document.querySelector('#account-login-pass')",
         timeout=15,
-    )
-
-
-def test_ordinary_user_rejected(page, webapp, accounts):
-    banner = attempt_sign_in(page, webapp, accounts.user_login, accounts.user_password)
-    assert "管理权限" in banner or "admin" in banner.lower(), (
-        "ordinary account was not refused with an admin-required message"
-    )
-    # Refusal issued no session cookie and stayed on /login.
-    cookies = page.cookies_for(webapp)
-    assert all("kanade_admin" not in c["name"] for c in cookies), (
-        "a session cookie was set for a non-admin account"
-    )
-    assert (page.eval("location.pathname") or "").rstrip("/").endswith("login")
-    # And the config API agrees: no usable credential -> not 200.
-    response = api_get(webapp, "/v1/admin/ice-servers", cookies)
-    assert response.status_code in (401, 403), (
-        "config API accepted an ordinary/rejected browser session"
     )
 
 
@@ -309,7 +262,7 @@ def test_admin_saves_policy_and_manages_nodes(page, webapp, accounts, screenshot
 def test_cross_origin_write_denied(page, webapp, accounts, attacker_origin):
     sign_in(page, webapp, accounts.admin_login, accounts.admin_password)
     cookies = page.cookies_for(webapp)
-    assert any("kanade_admin" in c["name"] for c in cookies), "no admin session cookie"
+    assert any(c["name"] == "__Host-kanade_account" for c in cookies), "no admin session cookie"
 
     page.navigate(attacker_origin)
     page.wait_for("!!window.__result", timeout=15)
@@ -330,7 +283,7 @@ def test_cross_origin_write_denied(page, webapp, accounts, attacker_origin):
 def test_web_session_cookie_scope(page, webapp, accounts):
     sign_in(page, webapp, accounts.admin_login, accounts.admin_password)
     cookies = page.cookies_for(webapp)
-    session = next((c for c in cookies if "kanade_admin" in c["name"]), None)
+    session = next((c for c in cookies if c["name"] == "__Host-kanade_account"), None)
     assert session is not None, "admin session cookie not found"
 
     assert session.get("secure") is True, "session cookie is not Secure"
@@ -372,8 +325,9 @@ def test_logout_invalidates_session(page, webapp, accounts):
     cookies_before = page.cookies_for(webapp)
 
     assert ui.click(page, "logout"), "logout control not found"
-    page.wait_for("location.pathname.indexOf('login') !== -1", timeout=15)
+    page.wait_for("location.pathname === '/'", timeout=15)
 
+    assert api_get(webapp, "/v1/account/web/session", cookies_before).status_code == 401
     response = api_get(webapp, "/v1/admin/ice-servers", cookies_before)
     assert response.status_code in (401, 403), (
         "admin API still accepted the session after logout"

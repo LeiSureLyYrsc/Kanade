@@ -101,7 +101,9 @@ jobs:
                   for asset in (
                       "kanade/web/admin.js",
                       "kanade/web/admin.css",
-                      "kanade/web/login.html",
+                      "kanade/web/account-login.html",
+                      "kanade/web/account.html",
+                      "kanade/web/account.js",
                   ):
                       assert any(n.endswith(asset) for n in names), (
                           f"missing WebUI asset {asset} in {whl}"

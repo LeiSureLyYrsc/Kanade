@@ -59,7 +59,7 @@
     authentication_required: "需要管理会话或管理员设备令牌。",
     csrf_token_invalid: "安全校验失败，请刷新页面后重试。",
     origin_mismatch: "请求来源校验失败。",
-    insecure_origin: "请通过 Kanade 的 HTTPS 入口修改配置。",
+    insecure_origin: "服务器拒绝了当前连接，请核对访问地址。",
     too_many_attempts: "尝试次数过多，请稍后再试。",
     user_disabled: "账号已被停用。",
     invalid_credentials: "账号或密码不正确。"
@@ -80,7 +80,7 @@
   }
 
   /* Minimal fetch wrapper: same-origin, JSON envelope, CSRF on writes.
-   * A 401 anywhere means the web session is gone -> back to /login. */
+   * A 401 anywhere means the web session is gone -> back to /. */
   async function api(path, options) {
     options = options || {};
     var method = options.method || "GET";
@@ -99,11 +99,11 @@
       method: method,
       headers: headers,
       body: body,
-      credentials: "same-origin"
+      mode: "same-origin", redirect: "error", credentials: "same-origin"
     });
 
     if (resp.status === 401) {
-      window.location.assign("/login");
+      window.location.replace("/");
       throw new Error("session expired");
     }
 
@@ -392,21 +392,21 @@
 
   async function logout() {
     try {
-      await api("/v1/admin/web/logout", { method: "POST", write: true });
+      await api("/v1/account/web/logout", { method: "POST", write: true });
     } catch (err) {
       showBanner("未确认退出。请刷新页面并重试。");
       return;
     }
-    window.location.assign("/login");
+    window.location.replace("/");
   }
 
   // ------------------------------------------------------------------ boot
 
   async function boot() {
-    var session = await api("/v1/admin/web/session");
+    var session = await api("/v1/account/web/session");
     csrfToken = session.csrf_token;
 
-    byId("who").textContent = "管理会话有效";
+    byId("who").textContent = session.login;
 
     byId("svc-form").addEventListener("submit", submitService);
     byId("node-form").addEventListener("submit", submitNode);

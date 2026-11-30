@@ -167,13 +167,13 @@ def _ensure(page: Page) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Selector contract -- IDs from src/kanade/web/login.html and admin.html.
+# Selector contract -- IDs from src/kanade/web/account-login.html and admin.html.
 # --------------------------------------------------------------------------- #
 
 SELECTORS: dict[str, list[str]] = {
-    "login_name": ["#login-name", 'input[name="login"]'],
-    "login_password": ["#login-pass", 'input[name="password"]'],
-    "login_submit": ["#login-form button[type=submit]"],
+    "login_name": ["#account-login-name", 'input[name="login"]'],
+    "login_password": ["#account-login-pass", 'input[name="password"]'],
+    "login_submit": ["#account-login-form button[type=submit]"],
     # service policy form (#svc-form)
     "svc_provider": ["#svc-provider"],
     "svc_stun": ["#svc-stun"],

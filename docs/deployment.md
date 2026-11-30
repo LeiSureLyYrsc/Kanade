@@ -46,13 +46,13 @@ docker compose --env-file /secure/kanade.env ps -a
 
 Kanade 只信任一个直接代理地址。同机回环转发的默认设计使用 Docker 网桥网关；若与已有网段冲突，按 Compose 的中文注释一起调整子网、网关和受信地址。不要把受信地址改成 `*`，也不要将不可信的应用与 Kanade 放在同一宿主机信任边界内。
 
-**验收**：从另一台机器打开 `https://你的域名/account`，证书应受信，普通测试账号应能登录。如果页面能开但登录或保存返回 403，先核对 `Host`、公开端口、协议头以及直接代理的实际 IP，不要关闭 HTTPS 或来源检查。
+**验收**：从另一台机器打开 `https://你的域名/`。普通测试账号应能登录并查看设备，管理员在同一首页登录后还应能进入「ICE 管理」。如使用 HTTPS，证书应受信；若保存返回 403，先核对 `Host`、端口、协议头是否与浏览器的访问地址一致。
 
-### 可选：内网直接用 HTTP，不配置访问域名
+### 可选：直接用 HTTP 访问同一个门户
 
-仅在可信测试网络中，可以给 `app` 设置 `KANADE_ALLOW_HTTP_ACCOUNT_LOGIN=1` 并重新创建该容器。在不经过代理的部署中，用 `uvicorn kanade.main:app --host 0.0.0.0 --port 8000 --no-proxy-headers` 直接运行 API，并按需要把宿主机的测试端口映射到容器 8000。这个开关不改变端口绑定，也不自动开放防火墙。旧的单地址变量 `KANADE_LAN_TEST_HTTP_ORIGIN` 不再使用；升级时须显式打开新开关。
+没有反向代理时，可以用 `uvicorn kanade.main:app --host 0.0.0.0 --port 8000 --no-proxy-headers` 直接运行 API，按需将宿主机端口映射到容器 8000。Kanade 不因 HTTP 拒绝用户或管理员登录和管理操作，不需要启用开关或登记域名。旧的 `KANADE_ALLOW_HTTP_ACCOUNT_LOGIN` 和 `KANADE_LAN_TEST_HTTP_ORIGIN` 均可删除。升级后原门户的浏览器会话需要重新登录一次；不涉及账号、设备或数据库迁移。
 
-普通用户在浏览器打开 `http://服务器地址:测试端口/account`。换网卡 IP 或域名不需要再登记，但要在新地址重新登录。**不需要配置 CORS 白名单**：账户网页和 API 本来就在同一个地址，Kanade 不授权其他来源的网页读取账户数据，写请求仍校验 `Origin`，注销还需要当前会话的 CSRF 令牌。HTTP 不能加密密码或 Cookie，请用专用测试账号；用户管理和 ICE 管理仍要求 HTTPS。
+所有人打开 `http://服务器地址:端口/`。换地址后须在新地址登录；旧书签 `/login`、`/account`、`/account/login` 都回到首页。登录后是否能管理由服务端检查当前角色，不由网址或协议决定。写请求仍校验 `Origin`，使用会话修改配置、创建用户或注销还须提交 CSRF 令牌。**明文 HTTP 不加密密码或 Cookie，管理员凭据也不例外**；是否在入口提供 HTTPS 由部署者决定。
 
 ## 4. 旧版自带代理怎么迁移？
 
@@ -71,4 +71,4 @@ docker compose -p kanade-test --env-file /secure/kanade-test.env -f docker-compo
 docker compose -p kanade-test --env-file /secure/kanade-test.env -f docker-compose.yml -f deploy/compose.online-test.yml up -d --pull never
 ```
 
-测试环境默认使用自己的外部 HTTPS 入口；只测内网普通账号时，也可按上文启用 HTTP。如果和另一套部署共用宿主机，须选择不同的端口、无冲突的 Docker 子网／网关和独立项目名。后续 `exec`、`ps` 等命令沿用相同的 `-p`、`--env-file` 和两个 `-f` 参数。完成后按[三端测试说明](online-mode-test.zh.md)登记主机和客户端。
+测试环境可使用外部 HTTPS 入口或直接用 HTTP。如果和另一套部署共用宿主机，须选择不同的端口、无冲突的 Docker 子网／网关和独立项目名。后续 `exec`、`ps` 等命令沿用相同的 `-p`、`--env-file` 和两个 `-f` 参数。完成后按[三端测试说明](online-mode-test.zh.md)登记主机和客户端。
