@@ -189,14 +189,17 @@ def test_single_step_login(scheme):
         pytest.skip("Node required for JS interaction test")
     harness = r'''
 const assert = require('node:assert/strict');
+const fs = require('node:fs'), path = require('node:path');
 const [file, protocol] = process.argv.slice(1);
+const html = fs.readFileSync(path.join(path.dirname(file), 'account-login.html'), 'utf8');
+const ids = new Set(Array.from(html.matchAll(/\bid="([^"]+)"/g), m => m[1]));
 const origin = protocol + '//lan.example:8090';
 global.location = {protocol, origin, pathname:'/', search:'', replace(path){assert.equal(path,"/")}};
 global.window = {location};
 const nodes = {}, posts = [];
 function el(id) { return nodes[id] ||= {hidden:true, value:'sample', focus(){this.focused=true},
   addEventListener(name, fn){this[name]=fn}, querySelector: el, showModal(){this.open=true}}; }
-global.document = {readyState:'complete', getElementById:id=>['account-logout','consent-status','revoke-dialog'].includes(id)?null:el(id),
+global.document = {readyState:'complete', getElementById:id=>ids.has(id)?el(id):null,
   querySelector:()=>({parentElement:{}})};
 global.fetch = async (path, opts)=>{posts.push([path,opts]); return {ok:true,status:204}};
 require(file);
@@ -221,10 +224,14 @@ def test_settings_follow_role_not_scheme(role, scheme):
         pytest.skip("Node required for JS interaction test")
     harness = r'''
 const assert=require('node:assert/strict'); const [file,role,protocol]=process.argv.slice(1);
+const fs=require('node:fs'), path=require('node:path');
+// Exercise role controls from both account and admin-account surfaces together.
+const ids=new Set(['account.html','admin-accounts.html'].flatMap(name=>Array.from(
+  fs.readFileSync(path.join(path.dirname(file),name),'utf8').matchAll(/\bid="([^"]+)"/g),m=>m[1])));
 const nodes={}, calls=[];
 function el(id){return nodes[id]||={hidden:true,appendChild(){},setAttribute(){},addEventListener(n,f){this[n]=f}}}
 global.window={location:{protocol}};
-global.document={createElement:()=>({appendChild(){}}),readyState:'complete',getElementById:id=>['account-login-form','installations-list','consent-status','revoke-dialog'].includes(id)?null:el(id)};
+global.document={createElement:()=>({appendChild(){}}),readyState:'complete',getElementById:id=>ids.has(id)?el(id):null};
 global.fetch=async path=>{calls.push(path);return {status:200,ok:true,json:async()=>path.endsWith('/session')?
   {login:'viewer',role,csrf_token:'example'}:{installations:[],accounts:[]}}};
 require(file);

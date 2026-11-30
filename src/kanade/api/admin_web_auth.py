@@ -64,8 +64,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from kanade.api import auth as auth_api
+from kanade.api.pairing import CodeRotatedOut
+from kanade.domain import pairing as pairing_domain
 from kanade.persistence import identity as identity_store
 from kanade.persistence.db import get_db
+from kanade.persistence.pairing import Host
 from kanade.persistence.sessions import (
     ADMIN_WEB_SESSION_TTL_SECONDS,
     AdminWebSession,
@@ -662,6 +665,79 @@ def account_web_installations(
             for row in rows
         ]
     )
+
+
+class AdminHostSummary(BaseModel):
+    id: str
+    display_name: str
+    owner_login: str
+
+
+class AdminHostListOut(BaseModel):
+    hosts: list[AdminHostSummary]
+
+
+class AdminHostCodeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_code: Annotated[str, Field(strict=True, pattern=r"^[0-9]{12}$")] | None = None
+
+
+def _active_hosts():
+    return (
+        select(Host, identity_store.User.login)
+        .join(identity_store.Installation, Host.host_installation_id == identity_store.Installation.id)
+        .join(identity_store.User, Host.owner_id == identity_store.User.id)
+        .where(
+            Host.disabled_at.is_(None),
+            identity_store.Installation.role == "host",
+            identity_store.Installation.revoked_at.is_(None),
+            identity_store.User.disabled_at.is_(None),
+        )
+    )
+
+
+@router.get("/admin/hosts", response_model=AdminHostListOut, summary="List active Sunshine hosts")
+def list_admin_hosts(
+    _principal: Annotated[AccountAdminPrincipal, Depends(require_account_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> AdminHostListOut:
+    rows = db.execute(_active_hosts().order_by(Host.display_name, Host.id))
+    return AdminHostListOut(hosts=[
+        AdminHostSummary(id=host.id, display_name=host.display_name, owner_login=owner_login)
+        for host, owner_login in rows
+    ])
+
+
+@router.post("/admin/hosts/{host_id}/code:rotate", response_model=CodeRotatedOut,
+             summary="Replace an active Sunshine host code and return it once")
+def rotate_admin_host_code(
+    host_id: str,
+    payload: AdminHostCodeIn,
+    principal: Annotated[AccountAdminPrincipal, Depends(require_account_admin_write)],
+    db: Annotated[Session, Depends(get_db)],
+) -> CodeRotatedOut:
+    row = db.execute(
+        _active_hosts().where(Host.id == host_id).with_for_update(of=Host)
+    ).one_or_none()
+    if row is None:
+        raise _error(404, "host_not_found", "Active host not found.")
+    host = row[0]
+    now = now_seconds()
+    try:
+        code = pairing_domain.rotate_device_code(
+            db, host=host, actor_user_id=principal.user.id, actor_installation_id=None,
+            now=now, requested_code=payload.device_code,
+        )
+    except pairing_domain.PairingError as exc:
+        db.rollback()
+        raise _error(exc.http_status, exc.reason, exc.message) from exc
+    result = CodeRotatedOut(
+        id=host.id, device_code=code, device_code_formatted=pairing_domain.format_device_code(code),
+        code_version=host.code_version, code_rotated_at=now,
+    )
+    db.commit()
+    return result
 
 
 @router.get(

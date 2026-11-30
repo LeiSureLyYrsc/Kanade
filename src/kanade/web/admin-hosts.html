@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kanade · 配对码管理</title>
+<link rel="stylesheet" href="/web/admin.css">
+<link rel="stylesheet" href="/web/account.css">
+<script src="/web/account.js" defer></script>
+</head>
+<body class="account-body">
+<a class="skip-link" href="#account-main">跳到主要内容</a>
+<header class="account-topbar">
+  <a class="account-brand" href="/admin">Kanade · 管理员门户</a>
+  <div class="account-top-actions"><span id="account-session-status" class="session-chip" role="status">正在验证账户…</span><button id="account-logout" class="btn btn-ghost" type="button" disabled>退出登录</button></div>
+</header>
+<div class="account-frame">
+  <nav class="account-rail" aria-label="管理员导航"><a class="rail-link" href="/admin">管理概览</a><a class="rail-link" href="/admin/accounts">用户管理</a><a class="rail-link rail-link-active" href="/admin/hosts" aria-current="page">配对码管理</a><a class="rail-link" href="/admin/ice">ICE 管理</a></nav>
+  <main id="account-main" class="account-main">
+    <h1>Sunshine 配对码管理</h1>
+    <div id="account-banner" class="banner" role="alert" hidden></div>
+    <section class="account-panel">
+      <p>更换后旧配对码立即失效，已有授权不受影响。新配对码仅在此显示一次，不会同步到 Sunshine；请安全地转交给需要配对的用户。</p>
+      <p id="host-code-empty" role="status" hidden>没有可管理的 Sunshine 主机。</p>
+      <form id="host-code-form" autocomplete="off" hidden>
+        <div class="field"><label for="host-code-target">Sunshine 主机</label><select id="host-code-target" required></select></div>
+        <div class="field"><label for="host-code-input">新配对码（12 位数字，留空则随机生成）</label><input id="host-code-input" type="text" inputmode="numeric" pattern="[0-9]{12}" maxlength="12" autocomplete="off" spellcheck="false"></div>
+        <button class="btn btn-primary" type="submit">更换配对码</button>
+      </form>
+      <p id="host-code-result" role="status" hidden>新配对码：<code id="host-code-output"></code></p>
+    </section>
+  </main>
+</div>
+</body>
+</html>

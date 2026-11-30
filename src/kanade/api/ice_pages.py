@@ -31,7 +31,7 @@ _PUBLIC_ASSETS = frozenset(
 
 #: HTML shells served only after their route's authorization decision.
 _PAGE_SHELLS = frozenset({
-    "admin.html", "admin-home.html", "admin-accounts.html", "account.html",
+    "admin.html", "admin-home.html", "admin-accounts.html", "admin-hosts.html", "account.html",
     "account-login.html", "devices.html", "authorize.html",
 })
 
@@ -105,6 +105,7 @@ def legacy_entry() -> Response:
 
 @router.get("/admin/ice", include_in_schema=False)
 @router.get("/admin/accounts", include_in_schema=False)
+@router.get("/admin/hosts", include_in_schema=False)
 @router.get("/admin", include_in_schema=False)
 def admin_console(request: Request, db: Annotated[Session, Depends(get_db)]) -> Response:
     try:
@@ -113,7 +114,10 @@ def admin_console(request: Request, db: Annotated[Session, Depends(get_db)]) -> 
         if exc.status_code != 401:
             raise
         return RedirectResponse("/", status_code=status.HTTP_303_SEE_OTHER)
-    return _page_shell({"/admin/ice": "admin.html", "/admin/accounts": "admin-accounts.html", "/admin": "admin-home.html"}[request.url.path])
+    return _page_shell({
+        "/admin/ice": "admin.html", "/admin/accounts": "admin-accounts.html",
+        "/admin/hosts": "admin-hosts.html", "/admin": "admin-home.html",
+    }[request.url.path])
 
 
 @router.get("/web/{name}", include_in_schema=False)

@@ -116,6 +116,10 @@
   function roleName(role) { return ROLE_NAMES[role] || role || "未知"; }
 
   function clearAccountData() {
+    if (byId("host-code-form")) {
+      clearHostCode();
+      hide("host-code-form", true);
+    }
     if (byId("host-binding")) {
       resetBinding();
       byId("binding-form").reset();
@@ -285,6 +289,10 @@
       csrfToken = session.csrf_token;
       loggedIn = true;
       configureRole(session);
+      if (byId("host-code-form")) {
+        try { await loadHostCodes(); }
+        catch (err) { showBanner("account-banner", err.message); }
+      }
       if (byId("installations-list")) {
         try { await loadInstallations(); }
         catch (err) {
@@ -528,7 +536,60 @@
     deny.addEventListener("click", function () { decide("deny"); });
   }
 
+  function clearHostCode() {
+    byId("host-code-input").value = "";
+    put("host-code-output", "");
+    hide("host-code-result", true);
+  }
+
+  async function loadHostCodes() {
+    var data = await request("/v1/admin/hosts", { authenticated: true });
+    var target = byId("host-code-target");
+    target.replaceChildren();
+    var placeholder = make("option", null, "请选择主机");
+    placeholder.value = "";
+    target.appendChild(placeholder);
+    data.hosts.forEach(function (host) {
+      var option = make("option", null, host.display_name + " · " + host.owner_login + " · " + host.id);
+      option.value = host.id;
+      target.appendChild(option);
+    });
+    hide("host-code-empty", data.hosts.length !== 0);
+    hide("host-code-form", data.hosts.length === 0);
+  }
+
+  async function rotateHostCode(event) {
+    event.preventDefault();
+    var form = event.currentTarget;
+    var button = form.querySelector("button[type=submit]");
+    var target = byId("host-code-target");
+    var input = byId("host-code-input");
+    if (!loggedIn || button.disabled || !target.value) return;
+    if (!window.confirm("确认更换所选主机的配对码？旧配对码将立即失效。")) return;
+    var payload = input.value ? { device_code: input.value } : {};
+    clearHostCode();
+    clearBanner("account-banner");
+    button.disabled = target.disabled = input.disabled = true;
+    try {
+      var result = await request("/v1/admin/hosts/" + encodeURIComponent(target.value) + "/code:rotate",
+        { method: "POST", json: payload, write: true, authenticated: true });
+      if (loggedIn) {
+        put("host-code-output", result.device_code);
+        hide("host-code-result", false);
+      }
+    } catch (err) {
+      showBanner("account-banner", err.message);
+    } finally {
+      button.disabled = target.disabled = input.disabled = false;
+    }
+  }
+
   function boot() {
+    if (byId("host-code-form")) {
+      byId("host-code-form").addEventListener("submit", rotateHostCode);
+      byId("host-code-target").addEventListener("change", clearHostCode);
+      window.addEventListener("pagehide", clearHostCode);
+    }
     var loginForm = byId("account-login-form");
     if (loginForm) {
       if (location.pathname === "/authorize") {

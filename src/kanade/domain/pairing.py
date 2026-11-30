@@ -114,8 +114,7 @@ __all__ = [
 # Device codes
 # ---------------------------------------------------------------------------
 
-#: Crockford-style Base32: no ``I``/``L``/``O``/``U``, so a code cannot be
-#: misread as another one (PLAN.md section 3: 12 unambiguous Base32 characters).
+#: Legacy Crockford-style Base32 lookup alphabet. New codes are numeric.
 DEVICE_CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 DEVICE_CODE_LENGTH = 12
 DEVICE_CODE_GROUP_SIZE = 4
@@ -407,9 +406,9 @@ def _service_secret() -> bytes:
 
 
 def generate_device_code() -> str:
-    """Return 12 unambiguous Base32 characters (no separators)."""
+    """Return 12 cryptographically random ASCII digits, including leading zeros."""
 
-    return "".join(secrets.choice(DEVICE_CODE_ALPHABET) for _ in range(DEVICE_CODE_LENGTH))
+    return "".join(secrets.choice("0123456789") for _ in range(DEVICE_CODE_LENGTH))
 
 
 def format_device_code(code: str) -> str:
@@ -1113,25 +1112,43 @@ def rotate_device_code(
     actor_user_id: str | None,
     actor_installation_id: str | None,
     now: int,
+    requested_code: str | None = None,
 ) -> str:
     """Issue a fresh device code, invalidating the previous one."""
 
-    code = ""
-    for _ in range(_DEVICE_CODE_MAX_ATTEMPTS):
-        code = generate_device_code()
+    if requested_code is not None and (
+        len(requested_code) != DEVICE_CODE_LENGTH
+        or any(char not in "0123456789" for char in requested_code)
+    ):
+        raise PairingError("invalid_request", "Use exactly 12 ASCII digits.", http_status=422)
+
+    host = db.execute(
+        select(Host).where(Host.id == host.id).with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one()
+    if host.disabled_at is not None:
+        raise PairingError("host_not_found", "Active host not found.", http_status=404)
+
+    for _ in range(1 if requested_code is not None else _DEVICE_CODE_MAX_ATTEMPTS):
+        code = requested_code if requested_code is not None else generate_device_code()
         digest = device_code_digest(code)
-        clash = db.execute(
-            select(Host.id).where(Host.device_code_digest == digest, Host.id != host.id)
-        ).scalar_one_or_none()
-        if clash is not None:
+        if digest == host.device_code_digest:
             continue
-        host.device_code_digest = digest
-        host.code_version = int(host.code_version) + 1
-        host.code_rotated_at = now
-        host.updated_at = now
-        db.flush()
+        try:
+            with db.begin_nested():
+                host.device_code_digest = digest
+                host.code_version = int(host.code_version) + 1
+                host.code_rotated_at = now
+                host.updated_at = now
+                db.flush()
+        except IntegrityError as exc:
+            if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) != "uq_hosts_device_code_digest":
+                raise
+            continue
         break
-    else:  # pragma: no cover - astronomically unlikely
+    else:
+        if requested_code is not None:
+            raise PairingError("code_collision", "Choose a different device code.", http_status=409)
         raise PairingError(
             "code_collision", "Could not allocate a unique device code; please retry.",
             http_status=503,
@@ -1237,7 +1254,10 @@ def heartbeat(db: Session, *, installation: Any, now: int) -> dict[str, Any]:
 
     if hasattr(installation, "last_seen_at"):
         installation.last_seen_at = now
-    host = load_host_for_installation(db, installation)
+    host = db.execute(
+        select(Host).where(Host.host_installation_id == getattr(installation, "id", None))
+        .with_for_update().execution_options(populate_existing=True)
+    ).scalar_one_or_none()
     host_id = None
     if host is not None:
         host.last_seen_at = now
@@ -1246,6 +1266,7 @@ def heartbeat(db: Session, *, installation: Any, now: int) -> dict[str, Any]:
     return {
         "installation_id": getattr(installation, "id", None),
         "host_id": host_id,
+        "code_version": host.code_version if host is not None and host.disabled_at is None else None,
         "last_seen_at": now,
     }
 

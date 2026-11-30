@@ -227,7 +227,7 @@ companion calls, in order.
 | `GET /hosts/{id}` | — | `HostOut` (no device code) |
 | `POST /hosts/{id}/code:rotate` | `{}` | `{id, device_code, device_code_formatted, code_version, code_rotated_at}` |
 | `PUT /hosts/{id}/add-password` | `{password}` | `{id, add_password_set, password_updated_at}` |
-| `POST /installations/heartbeat` | `{}` | `{installation_id, host_id, last_seen_at}` |
+| `POST /installations/heartbeat` (alias `/heartbeat`) | `{}` | `{installation_id, host_id, code_version, last_seen_at}` |
 | `GET /hosts/{id}/pair-requests?state=pending` | — | `{host_id, server_time, items:[…]}` |
 | `POST /pair-requests/{id}/decision` | `{decision, nonce, proof}` | `PairRequestOut` (`id, state, grant_id?, decided_at`) |
 | `POST /auth/device-challenge` | `{installation_id}` | `{challenge_id, nonce, expires_at, canonical_message, purpose}` |
@@ -236,17 +236,33 @@ companion calls, in order.
 
 ### Device code placement
 
+An administrator or owner can open **Administration → 配对码管理** (`/admin/hosts`),
+select an active Sunshine host, and enter a twelve-digit code or leave it blank
+to generate one. The old code stops accepting new pairing requests; existing
+grants are unchanged. A code already in use is rejected. Transfer the new code
+securely to the intended operator; the portal cannot retrieve it later.
+
+Heartbeat returns only the calling host's `host_id` and `code_version` (the
+version is `null` for clients or disabled hosts), not plaintext. Sunshine must
+only display a cached code if both its host ID and version match verified
+heartbeat metadata. Hide a code that cannot be verified; if the version has
+changed, ask the administrator for the new code rather than silently rotating
+or claiming that the host received it. A change is discovered on the next
+successful heartbeat; heartbeat is not a push channel.
+
 `HostRegisteredOut` puts the code **beside** `host`, not inside it:
 
 ```json
 {
   "host": { "id": "…", "display_name": "…", "code_version": 1, … },
-  "device_code": "abcd1234efgh",
-  "device_code_formatted": "ABCD-1234-EFGH"
+  "device_code": "001234567890",
+  "device_code_formatted": "0012-3456-7890"
 }
 ```
 
-Registration is the only response that reveals the code. The companion flattens
+New codes are twelve ASCII digits represented as strings, including leading
+zeros. Existing alphanumeric codes continue to work until replaced. Registration
+and successful rotation reveal the code only in that response. The companion flattens
 it into one mapping so the code cannot be lost by reading `host` alone. If the
 response is lost, the server answers a retry with `409 host_exists` and includes
 `host_id` in `detail`; the companion then reads `GET /hosts/{id}` to recover the

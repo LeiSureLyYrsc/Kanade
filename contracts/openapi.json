@@ -237,6 +237,64 @@
         "title": "AdminAccountOut",
         "type": "object"
       },
+      "AdminHostCodeIn": {
+        "additionalProperties": false,
+        "properties": {
+          "device_code": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Code"
+          }
+        },
+        "title": "AdminHostCodeIn",
+        "type": "object"
+      },
+      "AdminHostListOut": {
+        "properties": {
+          "hosts": {
+            "items": {
+              "$ref": "#/components/schemas/AdminHostSummary"
+            },
+            "title": "Hosts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "hosts"
+        ],
+        "title": "AdminHostListOut",
+        "type": "object"
+      },
+      "AdminHostSummary": {
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "owner_login": {
+            "title": "Owner Login",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "display_name",
+          "owner_login"
+        ],
+        "title": "AdminHostSummary",
+        "type": "object"
+      },
       "Approved": {
         "properties": {
           "installation_id": {
@@ -508,6 +566,17 @@
       },
       "HeartbeatOut": {
         "properties": {
+          "code_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Version"
+          },
           "host_id": {
             "anyOf": [
               {
@@ -2599,6 +2668,95 @@
           }
         },
         "summary": "Create a user or administrator account",
+        "tags": [
+          "admin-web"
+        ]
+      }
+    },
+    "/v1/admin/hosts": {
+      "get": {
+        "operationId": "list_admin_hosts_v1_admin_hosts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminHostListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List active Sunshine hosts",
+        "tags": [
+          "admin-web"
+        ]
+      }
+    },
+    "/v1/admin/hosts/{host_id}/code:rotate": {
+      "post": {
+        "operationId": "rotate_admin_host_code_v1_admin_hosts__host_id__code_rotate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "title": "Host Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminHostCodeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeRotatedOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Replace an active Sunshine host code and return it once",
         "tags": [
           "admin-web"
         ]

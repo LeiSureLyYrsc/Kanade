@@ -185,6 +185,7 @@ class AddPasswordOut(BaseModel):
 class HeartbeatOut(BaseModel):
     installation_id: str
     host_id: str | None = None
+    code_version: int | None = None
     last_seen_at: int
 
 
@@ -455,6 +456,7 @@ def _heartbeat(principal: Any, db: Session) -> HeartbeatOut:
     return HeartbeatOut(
         installation_id=str(result["installation_id"]),
         host_id=result["host_id"],
+        code_version=result["code_version"],
         last_seen_at=int(result["last_seen_at"]),
     )
 
