@@ -31,7 +31,7 @@ Deliberate non-goals (PLAN.md sections 2, 3 and 8)
   native first-time PIN stays manual, and receiving a Kanade grant never skips
   it.  A Kanade request id is *not* a Sunshine pending id.
 * **No data plane.**  No GameStream ports, no sockets, no ICE/STUN/TURN
-  traffic, no media.  It only speaks HTTPS to the Kanade API.
+  traffic, no media. It only speaks to the Kanade control API.
 * **No credential persistence.**  The installation private key is the only
   secret on disk and it is sealed with Windows DPAPI in *user* scope
   (``CryptProtectData`` without ``CRYPTPROTECT_LOCAL_MACHINE``).  Access and
@@ -40,8 +40,8 @@ Deliberate non-goals (PLAN.md sections 2, 3 and 8)
 
 Transport rules
 ---------------
-* HTTPS only.  Plain ``http://`` is accepted **only** for a loopback host, so a
-  developer can run the API on the same machine.
+* HTTPS by default, with no automatic downgrade. Plain HTTP requires consent
+  for its exact origin, except for the legacy standalone loopback interface.
 * Redirects are never followed (a bearer token must not be replayed to another
   origin), system proxy configuration and ``.netrc`` are ignored, and TLS
   verification can only be *tightened* (``KANADE_API_CA_BUNDLE``), never
@@ -150,6 +150,7 @@ DEFAULT_API_URL = "https://api.kanade.invalid"
 """Placeholder default; a deployment passes ``--api-url`` or the env var."""
 
 FOUNDATION_ENABLED_KEY = "kanade_enabled"
+HTTP_ORIGIN_ENV = "KANADE_ALLOW_HTTP_ORIGIN"
 FOUNDATION_SERVICE_URL_KEY = "kanade_service_url"
 
 DEFAULT_POLL_INTERVAL = 5.0
@@ -388,7 +389,7 @@ def normalize_api_base_url(raw: str) -> str:
         raise CompanionError("API URL is missing a host")
     if scheme == "http" and not _is_loopback_host(host):
         raise CompanionError(
-            "plain http:// is only allowed for a loopback API; use https:// for "
+            "without explicit origin consent, plain HTTP is loopback-only; use HTTPS for "
             f"{host!r}"
         )
     try:
@@ -564,13 +565,13 @@ def _read_sunshine_companion_values(
 
 
 def _normalize_foundation_service_origin(raw: str) -> str:
-    """Validate the strict HTTPS-origin grammar used by Foundation's setting."""
+    """Validate a saved origin; accepting its syntax does not authorize HTTP."""
 
     if not isinstance(raw, str) or not raw or raw != raw.strip():
         raise CompanionError("Foundation Kanade service URL is missing or invalid")
-    if not raw.startswith("https://"):
-        raise CompanionError("Foundation Kanade service URL must be an HTTPS origin")
-    authority = raw[len("https://"):]
+    scheme, sep, authority = raw.partition("://")
+    if not sep or scheme not in {"https", "http"}:
+        raise CompanionError("Kanade service URL must be an HTTP or HTTPS origin")
     if not authority or any(
         ord(char) <= 0x20
         or ord(char) == 0x7F
@@ -578,7 +579,7 @@ def _normalize_foundation_service_origin(raw: str) -> str:
         or char in "/?#%@\\"
         for char in authority
     ):
-        raise CompanionError("Foundation Kanade service URL must be an HTTPS origin")
+        raise CompanionError("Kanade service URL must be a bare origin")
 
     host: str
     port_text: Optional[str] = None
@@ -629,8 +630,9 @@ def _normalize_foundation_service_origin(raw: str) -> str:
         port = int(significant)
         if not 1 <= port <= 65535:
             raise CompanionError("Foundation Kanade service URL port must be in 1..65535")
-        normalized_port = f":{port}"
-    return f"https://{host}{normalized_port}"
+        if scheme != "http" or port != 80:
+            normalized_port = f":{port}"
+    return f"{scheme}://{host}{normalized_port}"
 
 
 def _parse_foundation_companion_settings(
@@ -1894,10 +1896,17 @@ class KanadeApi:
         *,
         ca_bundle: Optional[str] = None,
         transport: Optional[httpx.BaseTransport] = None,
+        allow_http_origin: Optional[str] = None,
         timeout: float = 10.0,
         clock: Optional[Callable[[], float]] = None,
     ) -> None:
-        self.base_url = normalize_api_base_url(base_url)
+        if allow_http_origin is not None:
+            origin = _normalize_foundation_service_origin(base_url)
+            if not origin.startswith("http://") or origin != allow_http_origin:
+                raise CompanionError("HTTP consent must name the exact canonical HTTP origin")
+            self.base_url = origin
+        else:
+            self.base_url = normalize_api_base_url(base_url)
         self._clock = clock or time.time
         self._tokens: Optional[Tokens] = None
         verify: Any = ca_bundle if ca_bundle else True
@@ -2577,6 +2586,8 @@ class Companion:
         store = self.env.store
         if store.exists() and not force_enroll:
             envelope = store.load()
+            if urlsplit(envelope.api_base_url).scheme != urlsplit(self.api.base_url).scheme:
+                raise CompanionError("sealed identities cannot change between HTTP and HTTPS; enroll a new identity")
             if envelope.api_base_url != self.api.base_url and not allow_api_change:
                 raise CompanionError(
                     "this identity was enrolled for "
@@ -3256,6 +3267,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="host display name used when registering this machine",
     )
     parser.add_argument("--login", default=None, help="prefill the Kanade account login")
+    parser.add_argument("--allow-http-origin", metavar="ORIGIN",
+                        help="allow unencrypted credentials only at this exact canonical HTTP origin")
     parser.add_argument(
         "--force-enroll",
         action="store_true",
@@ -3282,7 +3295,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     supplied_argv = list(sys.argv[1:] if argv is None else argv)
     args = _build_parser().parse_args(supplied_argv)
     try:
-        foundation_config = Path(args.foundation_config) if args.foundation_config else None
+        foundation_config = Path(args.foundation_config) if args.foundation_config is not None else None
         api_url = args.api_url
         if foundation_config is not None:
             config_option_count = sum(
@@ -3303,6 +3316,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             api_url = None
         return run(
             api_url=api_url,
+            allow_http_origin=args.allow_http_origin,
             foundation_config=foundation_config,
             state_dir=Path(args.state_dir) if args.state_dir else None,
             ca_bundle=args.ca_bundle,
@@ -3325,6 +3339,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 def run(
     *,
     api_url: Optional[str] = None,
+    allow_http_origin: Optional[str] = None,
     foundation_config: Optional[Path | str] = None,
     state_dir: Optional[Path] = None,
     ca_bundle: Optional[str] = None,
@@ -3376,10 +3391,40 @@ def run(
         )
 
     real_console = console if console is not None else TerminalConsole()
+    try:
+        scheme = urlsplit(resolved_api_url).scheme
+    except ValueError:
+        raise CompanionError("invalid API origin") from None
+    if scheme == "http":
+        legacy = False
+        if foundation_config is None and allow_http_origin is None:
+            try:
+                legacy = _is_loopback_host(urlsplit(normalize_api_base_url(resolved_api_url)).hostname or "")
+            except CompanionError:
+                pass
+        if not legacy:
+            resolved_api_url = _normalize_foundation_service_origin(resolved_api_url)
+            if allow_http_origin is None:
+                if status_only or (console is None and not sys.stdin.isatty()):
+                    raise CompanionError(f"HTTP requires --allow-http-origin {resolved_api_url}")
+                try:
+                    answer = real_console.read_line(
+                        f"Send passwords, tokens and proofs unencrypted to {resolved_api_url}? Type 'yes': "
+                    )
+                except CommandsClosed:
+                    answer = ""
+                if answer.strip().lower() != "yes":
+                    raise CompanionError("HTTP consent cancelled")
+                allow_http_origin = resolved_api_url
+            if allow_http_origin != resolved_api_url:
+                raise CompanionError("HTTP consent does not match the target origin")
+    elif allow_http_origin is not None:
+        raise CompanionError("HTTP consent does not match the target origin")
     identity_store = store or IdentityStore(state_dir)
     active_clock = clock if clock is not None else SystemClock()
     api = KanadeApi(
         resolved_api_url,
+        allow_http_origin=allow_http_origin,
         ca_bundle=ca_bundle,
         transport=transport,
         clock=active_clock.now,

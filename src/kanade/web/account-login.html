@@ -22,7 +22,18 @@
       <p>登录后查看此账户已登记的设备与连接身份。</p>
     </div>
     <div id="account-login-banner" class="banner" role="alert" hidden></div>
-    <form id="account-login-form" autocomplete="on">
+    <section id="http-notice" class="http-notice" aria-labelledby="http-title" hidden>
+      <h2 id="http-title">当前连接未加密</h2>
+      <p>登录地址：<bdi id="http-origin"></bdi></p>
+      <p>网络上的其他人可能读取或篡改密码和登录会话。请优先使用 HTTPS。仅当你信任此局域网并核对了地址时才继续。</p>
+    </section>
+    <dialog id="http-dialog" aria-labelledby="http-confirm-title" aria-describedby="http-confirm-detail">
+      <h2 id="http-confirm-title">通过 HTTP 发送密码？</h2>
+      <p id="http-confirm-detail">你的账户和密码将未经加密发送到 <bdi id="http-confirm-origin"></bdi>。</p>
+      <form method="dialog"><button class="btn btn-secondary" value="cancel" autofocus>取消</button> <button class="btn btn-primary" value="send">确认发送</button></form>
+    </dialog>
+    <noscript>请启用 JavaScript 后再登录。</noscript>
+    <form id="account-login-form" method="post" action="/v1/account/web/login" autocomplete="on">
       <div class="field">
         <label for="account-login-name">账户</label>
         <input type="text" id="account-login-name" name="login" required maxlength="320"
@@ -33,7 +44,7 @@
         <input type="password" id="account-login-pass" name="password" required maxlength="1024"
                autocomplete="current-password">
       </div>
-      <button type="submit" class="btn btn-primary btn-block account-submit">登录账户 <span aria-hidden="true">↗</span></button>
+      <button type="submit" class="btn btn-primary btn-block account-submit" disabled>登录账户 <span aria-hidden="true">↗</span></button>
     </form>
     <div class="account-login-foot">
       <p>管理员入口在 <a href="/login">Kanade 管理登录</a>。</p>

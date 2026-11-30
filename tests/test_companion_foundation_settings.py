@@ -126,7 +126,6 @@ def test_strict_foundation_https_origin_accepts_supported_authorities(
         "https://kanade.example?x=1",
         "https://kanade.example#fragment",
         "https://user:pass@kanade.example",
-        "http://kanade.example",
         "HTTPS://kanade.example",
         " https://kanade.example",
         "https://kanade.example ",
@@ -279,3 +278,61 @@ def test_changed_foundation_origin_never_reuses_sealed_identity(
             transport=httpx.MockTransport(handler),
         )
     assert requests == []
+
+
+@pytest.mark.parametrize('approval', [None, 'http://100.91.3.95:80'])
+def test_http_cancel_or_mismatch_never_sends(tmp_path, monkeypatch, approval):
+    from unittest.mock import Mock
+
+    origin = 'http://100.91.3.95:51020'
+    config = _config(f'kanade_enabled = yes\nkanade_service_url = {origin}\n', tmp_path)
+    monkeypatch.delenv(API_URL_ENV, raising=False)
+    console = Mock()
+    console.read_line.return_value = 'no'
+    handler = Mock(side_effect=AssertionError('unexpected request'))
+    with pytest.raises(CompanionError, match='consent'):
+        companion.run(foundation_config=config, allow_http_origin=approval, console=console,
+                      transport=httpx.MockTransport(handler))
+    handler.assert_not_called()
+
+
+def test_host_lab_http_consent_is_external(monkeypatch):
+    from kanade import windows_host_lab as lab
+
+    target = 'http://100.91.3.95:51020'
+    monkeypatch.delenv(companion.HTTP_ORIGIN_ENV, raising=False)
+    with pytest.raises(lab.LabError):
+        lab._http_consent(target)
+    monkeypatch.setenv(companion.HTTP_ORIGIN_ENV, target)
+    assert lab._http_consent(target) == target
+    with pytest.raises(lab.LabError):
+        lab._http_consent(target + '1')
+
+
+@pytest.mark.parametrize('saved,target', [('https://example.test', 'http://example.test'),
+                                          ('http://example.test', 'https://example.test')])
+def test_allow_api_change_never_crosses_scheme(saved, target):
+    from unittest.mock import Mock
+
+    handler = Mock(side_effect=AssertionError('unexpected request'))
+    store = Mock()
+    store.load.return_value.api_base_url = saved
+    with pytest.raises(CompanionError, match='cannot change'):
+        companion.run(api_url=target, allow_api_change=True, status_only=True, store=store,
+                      allow_http_origin=target if target.startswith('http:') else None,
+                      transport=httpx.MockTransport(handler))
+    handler.assert_not_called()
+
+
+def test_offline_checker_requires_external_http_consent(monkeypatch):
+    from runpy import run_path
+    from kanade import windows_host_lab as lab
+
+    check = run_path(str(Path(__file__).resolve().parents[1] / 'scripts/lab/check_inputs.py'))['origin']
+    target = 'http://100.91.3.95:51020'
+    monkeypatch.delenv(companion.HTTP_ORIGIN_ENV, raising=False)
+    check('https://100.91.3.95:51020')
+    with pytest.raises(lab.LabError):
+        check(target)
+    monkeypatch.setenv(companion.HTTP_ORIGIN_ENV, target)
+    check(target)

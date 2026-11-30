@@ -20,8 +20,9 @@ Security properties:
 
 * Login and every write are refused unless the request is HTTPS **and**
   carries an ``Origin`` header exactly equal to the request origin (plain
-  HTTP is refused unconditionally -- a spoofable ``Host`` must never
-  downgrade the transport requirement).  Writes authenticated by the cookie
+  HTTP is refused except for account login/logout at the explicitly configured
+  ``KANADE_LAN_TEST_HTTP_ORIGIN``). LAN sessions cannot administer the service.
+  Writes authenticated by the cookie
   additionally require the ``X-CSRF-Token`` header to match the
   session-bound derived CSRF token (HMAC over the stored session digest, so
   no extra column and no server-side secret material in the browser beyond
@@ -51,7 +52,9 @@ Helpers exported for the other configuration lanes:
 
 from __future__ import annotations
 
+import hashlib
 import hmac
+import os
 import secrets
 from dataclasses import dataclass
 from typing import Annotated, Literal, Optional
@@ -93,6 +96,7 @@ router = APIRouter(tags=["admin-web"])
 #: agents; the cookie is only ever set or cleared with those attributes.
 COOKIE_NAME = "__Host-kanade_admin"
 ACCOUNT_COOKIE_NAME = "__Host-kanade_account"
+LAN_COOKIE_NAME = "kanade_lan_account"
 
 _ADMIN_TOKEN_PREFIX = "kanade_admin_"
 _ACCOUNT_TOKEN_PREFIX = "kanade_account_"
@@ -124,28 +128,39 @@ def _request_origin(request: Request) -> str:
     return f"{request.url.scheme}://{netloc}"
 
 
-def _require_secure_same_origin(request: Request) -> None:
-    """Writes require HTTPS **and** an exact matching ``Origin`` header.
+def _lan_origin(request: Request) -> str | None:
+    configured = os.environ.get("KANADE_LAN_TEST_HTTP_ORIGIN")
+    if request.url.scheme != "http" or not configured:
+        return None
+    if request.headers.getlist("host") != [configured.removeprefix("http://")]:
+        return None
+    if configured != "http://" + request.url.netloc or request.url.username is not None:
+        return None
+    return configured
+
+
+def _lan_prefix(origin: str) -> str:
+    return "kanade_lan_" + hashlib.sha256(origin.encode()).hexdigest() + "_"
+
+
+def _require_secure_same_origin(request: Request, *, account: bool = False) -> None:
+    """Require an exact Origin and HTTPS (or explicit account-only LAN mode).
 
     Browsers attach ``Origin`` to every cross-site POST and every same-site
     fetch, so an absent or divergent header means either a non-browser client
     (which must use the historical device-token path) or a cross-site attempt.
-    Plain HTTP is refused unconditionally: a ``Host`` of ``localhost`` is
-    trivially spoofable by a non-browser client and must never downgrade the
-    transport requirement.
+    Localhost is never implicitly trusted.
     """
 
-    if request.url.scheme != "https":
+    lan = _lan_origin(request) if account else None
+    if request.url.scheme != "https" and not lan:
         raise _error(
             status.HTTP_403_FORBIDDEN,
             "insecure_origin",
             "administrative writes require HTTPS",
         )
-    origin = request.headers.get("origin")
-    expected = _request_origin(request)
-    if origin is None or not hmac.compare_digest(
-        origin.encode("utf-8"), expected.encode("utf-8")
-    ):
+    expected = lan or _request_origin(request)
+    if request.headers.getlist("origin") != [expected]:
         raise _error(
             status.HTTP_403_FORBIDDEN,
             "origin_mismatch",
@@ -200,15 +215,21 @@ def _resolve_web_session(
     resolve to ``None`` without revealing which case applied.
     """
 
+    prefix = _ACCOUNT_TOKEN_PREFIX
+    if request.url.scheme != "https":
+        lan = _lan_origin(request) if purpose == "account" else None
+        if not lan or request.headers.getlist("origin") not in ([], [lan]):
+            return None
+        cookie_name, prefix = LAN_COOKIE_NAME, _lan_prefix(lan)
     token = request.cookies.get(cookie_name)
     if not token:
         return None
     # Cookie names are not an authorization boundary: ensure the bearer itself
     # carries the intended purpose and issuance role.
     if purpose == "account":
-        if not token.startswith(_ACCOUNT_TOKEN_PREFIX):
+        if not token.startswith(prefix):
             return None
-        issued_role = token[len(_ACCOUNT_TOKEN_PREFIX) :].partition("_")[0]
+        issued_role = token[len(prefix) :].partition("_")[0]
     elif token.startswith(_ACCOUNT_TOKEN_PREFIX):
         return None
     elif token.startswith(_ADMIN_TOKEN_PREFIX):
@@ -361,6 +382,8 @@ def _require_account_admin(
     human-account operations and do not accept machine identity.
     """
 
+    if request.url.scheme != "https":
+        raise _error(403, "insecure_origin", "account management requires HTTPS")
     if request.headers.get("authorization"):
         raise _error(
             status.HTTP_403_FORBIDDEN,
@@ -521,11 +544,13 @@ def web_login(
 
 
 def _issue_web_session(
-    db: Session, *, user_id: str, purpose: Literal["admin", "account"]
+    db: Session, *, user_id: str, purpose: Literal["admin", "account"], lan: str | None = None
 ) -> tuple[AdminWebSession, str]:
     """Issue a purpose-namespaced cookie using the shared session table."""
 
     prefix = _ADMIN_TOKEN_PREFIX if purpose == "admin" else _ACCOUNT_TOKEN_PREFIX
+    if lan:
+        prefix = _lan_prefix(lan)
     user = db.get(identity_store.User, user_id)
     if user is None:
         raise ValueError("web session user no longer exists")
@@ -605,7 +630,8 @@ def account_web_login(
 ) -> Response:
     """Start a same-origin browser session without issuing access tokens."""
 
-    _require_secure_same_origin(request)
+    _require_secure_same_origin(request, account=True)
+    lan = _lan_origin(request)
     user = auth_api.verify_password_credentials(
         db, request, login=payload.login, password=payload.password
     )
@@ -622,15 +648,15 @@ def account_web_login(
         )
 
     db.query(AdminWebSession).filter(AdminWebSession.expires_at <= now_seconds()).delete()
-    _row, token = _issue_web_session(db, user_id=user.id, purpose="account")
+    _row, token = _issue_web_session(db, user_id=user.id, purpose="account", lan=lan)
     db.commit()
 
     reply = Response(status_code=status.HTTP_204_NO_CONTENT)
     reply.set_cookie(
-        ACCOUNT_COOKIE_NAME,
+        LAN_COOKIE_NAME if lan else ACCOUNT_COOKIE_NAME,
         token,
         max_age=ADMIN_WEB_SESSION_TTL_SECONDS,
-        secure=True,
+        secure=not lan,
         httponly=True,
         samesite="strict",
         path="/",
@@ -669,11 +695,12 @@ def account_web_logout(
     db: Annotated[Session, Depends(get_db)],
     x_csrf_token: Annotated[Optional[str], Header(alias="X-CSRF-Token")] = None,
 ) -> Response:
+    _require_secure_same_origin(request, account=True)
+    lan = _lan_origin(request)
     principal = _resolve_web_session(
         request, db, cookie_name=ACCOUNT_COOKIE_NAME, purpose="account"
     )
     if principal is not None:
-        _require_secure_same_origin(request)
         candidate = x_csrf_token or ""
         if not hmac.compare_digest(
             candidate.encode("utf-8"), principal.csrf_token.encode("ascii")
@@ -688,7 +715,8 @@ def account_web_logout(
 
     reply = Response(status_code=status.HTTP_204_NO_CONTENT)
     reply.delete_cookie(
-        ACCOUNT_COOKIE_NAME, path="/", secure=True, httponly=True, samesite="strict"
+        LAN_COOKIE_NAME if lan else ACCOUNT_COOKIE_NAME, path="/", secure=not lan,
+        httponly=True, samesite="strict"
     )
     return reply
 

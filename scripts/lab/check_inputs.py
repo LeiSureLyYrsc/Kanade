@@ -52,7 +52,11 @@ def origin(value):
     if re.fullmatch(r'[0-9.]+', host):
         require(remote(host), 'origin')
     require(host != 'localhost' and not host.endswith('.localhost'), 'origin')
-    require(value == 'https://' + host + (f':{parts.port}' if parts.port not in (443, None) else '')
+    require(parts.scheme in ('http', 'https'), 'origin')
+    if parts.scheme == 'http':
+        lab._http_consent(value)
+    default_port = 80 if parts.scheme == 'http' else 443
+    require(value == parts.scheme + '://' + host + (f':{parts.port}' if parts.port not in (default_port, None) else '')
             and parts.port != 0, 'origin')
 
 

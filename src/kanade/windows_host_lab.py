@@ -720,10 +720,12 @@ def load_manifest(path: str) -> LabManifest:
         digests[key] = value
 
     api_url = _require_string(document, "api_url")
-    if not api_url.lower().startswith("https://"):
-        # A lab run never downgrades the control plane to plain HTTP, not even
-        # on loopback: the sealed installation key is a real credential.
-        raise LabError("manifest_invalid", "api_url must use https://")
+    if api_url.startswith("http://"):
+        if document['api_url'] != api_url:
+            raise LabError("manifest_invalid", "api_url must be a canonical origin")
+        _http_consent(api_url)
+    elif not api_url.lower().startswith("https://"):
+        raise LabError("manifest_invalid", "api_url must use HTTPS or explicitly authorized HTTP")
     from urllib.parse import urlsplit
 
     try:
@@ -1377,8 +1379,20 @@ def _say(stream: object, text: str) -> None:
 # --------------------------------------------------------------------------- #
 
 
+def _http_consent(target: str) -> str:
+    from .companion import HTTP_ORIGIN_ENV, CompanionError, _normalize_foundation_service_origin
+
+    try:
+        origin = _normalize_foundation_service_origin(target)
+    except CompanionError as exc:
+        raise LabError("manifest_invalid", "invalid HTTP origin") from exc
+    if origin != target or origin != os.environ.get(HTTP_ORIGIN_ENV):
+        raise LabError("manifest_invalid", f"HTTP needs {HTTP_ORIGIN_ENV} equal to the canonical target")
+    return origin
+
+
 def open_control_plane(manifest: LabManifest) -> tuple[object, object]:
-    """Unseal the identity and authenticate a strict-HTTPS control client.
+    """Unseal the identity and authenticate an origin-bound control client.
 
     ``IdentityStore`` owns the DPAPI path (D: volume, current user, no plaintext
     fallback).  The client is seeded by ``device_login`` -- proof of the sealed
@@ -1420,14 +1434,20 @@ def _login_control(manifest, envelope):
     from .windows_host_session import HostSessionControlApi
 
     try:
-        client = HostSessionControlApi(manifest.api_url, ca_bundle=manifest.ca_bundle)
+        options = {}
+        if manifest.api_url.lower().startswith("http://"):
+            options["allow_http_origin"] = _http_consent(manifest.api_url)
+        client = HostSessionControlApi(manifest.api_url, ca_bundle=manifest.ca_bundle, **options)
     except CompanionError as exc:
         raise LabRefused("api_url_refused", exc.__class__.__name__) from exc
     try:
-        # Never present a sealed identity's proof to another HTTPS origin.
+        # Never present a sealed identity's proof to another origin or scheme.
         from .companion import normalize_api_base_url
 
-        if normalize_api_base_url(envelope.api_base_url) != client.base_url:
+        saved = envelope.api_base_url
+        if not options and saved.lower().startswith('https://'):
+            saved = normalize_api_base_url(saved)
+        if saved != client.base_url:
             raise LabRefused("identity_origin_mismatch")
         client.device_login(
             installation_id=envelope.installation_id,
@@ -1717,7 +1737,8 @@ def _run_owned_host(manifest, provenance, out, clock, sleep, loop_options) -> in
             pass
 
 
-USAGE = "usage: python -m kanade.windows_host_lab --config <manifest.json>"
+USAGE = ("usage: python -m kanade.windows_host_lab --config <manifest.json>\n"
+         "Plain HTTP requires KANADE_ALLOW_HTTP_ORIGIN equal to the canonical API origin.")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -1733,7 +1754,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         manifest = load_manifest(args[1])
     except LabError as exc:
-        print(f"kanade-host-lab: {exc.reason}", file=sys.stderr)
+        print(f"kanade-host-lab: {exc.reason}; see --help for HTTP consent requirements", file=sys.stderr)
         return 2
 
     checks = preflight(manifest)

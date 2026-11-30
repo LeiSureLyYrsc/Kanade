@@ -1411,7 +1411,8 @@ def test_mismatched_add_password_is_not_sent(tmp_path: Path) -> None:
     assert "did not match" in console.text
 
 
-def test_enrollment_saves_sealed_identity_and_prints_device_code(tmp_path: Path) -> None:
+@pytest.mark.parametrize("http", [False, True])
+def test_enrollment_saves_sealed_identity_and_prints_device_code(tmp_path: Path, http: bool) -> None:
     recorder = Recorder()
     # The installer must sign the canonical enrollment message for its own key,
     # so the mock echoes a message containing whatever key it was sent.
@@ -1491,6 +1492,22 @@ def test_enrollment_saves_sealed_identity_and_prints_device_code(tmp_path: Path)
     )
 
     clock = FakeClock(NOW)
+    if http:
+        from kanade.companion import run
+
+        origin = "http://100.91.3.95:51020"
+        console = ScriptedConsole(["yes", "owner@example.test", "account-password", "n"])
+        store = sealed_store(tmp_path)
+        wire_pair_list(recorder, [])
+        options = dict(api_url=origin, store=store, console=console, clock=clock,
+                       transport=recorder.transport(), commands=ScriptedCommands([(0, 'q')], clock))
+        assert run(**options) == 0
+        assert origin in console.lines[0] and store.load().api_base_url == origin
+        wire_device_login(recorder)
+        assert run(**options, status_only=True, allow_http_origin=origin) == 0
+        assert recorder.calls('POST', '/v1/auth/device-token') == 1
+        assert all(str(r.url).startswith(origin + '/') for r in recorder.requests)
+        return
     console = ScriptedConsole(answers=["owner@example.test", "account-password", "n"])
     companion = build_companion(
         recorder, sealed_store(tmp_path), console=console, clock=clock, script=[],

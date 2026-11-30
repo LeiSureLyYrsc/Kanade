@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+import shutil
+import subprocess
 
 import pytest
 from fastapi import HTTPException
@@ -152,3 +154,61 @@ def test_account_html_uses_valid_scoped_ids():
     parser = IdParser()
     parser.feed((WEB_DIR / "account.html").read_text(encoding="utf-8"))
     assert len(parser.ids) == len(set(parser.ids))
+
+
+@pytest.mark.parametrize("scheme,decision,expected", [("http:", "cancel", 0), ("http:", "send", 1), ("https:", "none", 1)])
+def test_login_transport_confirmation(scheme, decision, expected):
+    """Exercise the shipped handlers with DOM/fetch doubles; send no real credentials."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required for JS interaction test")
+    harness = r'''
+const assert = require('node:assert/strict');
+const [file, protocol, decision, expected] = process.argv.slice(1);
+const origin = protocol + '//lan.example:8090';
+global.window = {location:{protocol, origin, assign(){}}};
+const nodes = {}, posts = [];
+function el(id) { return nodes[id] ||= {hidden:true, value:'sample', focus(){this.focused=true},
+  addEventListener(name, fn){this[name]=fn}, querySelector: el, showModal(){this.open=true}}; }
+global.document = {readyState:'complete', getElementById:id=>id==='account-logout'?null:el(id),
+  querySelector:()=>({parentElement:{}})};
+global.fetch = async (path, opts)=>{posts.push([path,opts]); return {ok:true,status:204}};
+require(file);
+(async()=>{
+  const form=el('account-login-form'), dialog=el('http-dialog');
+  const result=form.submit({preventDefault(){},target:form});
+  if(protocol==='http:') {
+    assert.equal(posts.length,0); assert.equal(el('http-origin').textContent,origin);
+    assert.equal(el('http-confirm-origin').textContent,origin); assert.equal(dialog.open,true);
+    assert.equal(dialog.returnValue,'cancel'); assert.equal(el('[value="cancel"]').focused,true);
+    dialog.returnValue=decision; dialog.close();
+  } else {assert.equal(dialog.open,undefined);assert.equal(el('http-notice').hidden,true)}
+  await result; assert.equal(posts.length,Number(expected));
+  if(posts.length) {const [path,o]=posts[0];assert.equal(path,'/v1/account/web/login');
+    assert.equal(o.method,'POST'); assert.equal(o.mode,'same-origin');assert.equal(o.redirect,'error')}
+})().catch(err=>{console.error(err);process.exitCode=1});
+'''
+    subprocess.run([node, "-e", harness, str(WEB_DIR / "account.js"), scheme, decision, str(expected)], check=True)
+
+
+@pytest.mark.parametrize("role", ["admin", "owner"])
+def test_http_privileged_account_stays_read_only(role):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required for JS interaction test")
+    harness = r'''
+const assert=require('node:assert/strict'); const [file,role]=process.argv.slice(1);
+const nodes={}, calls=[];
+function el(id){return nodes[id]||={hidden:true,setAttribute(){},addEventListener(n,f){this[n]=f}}}
+global.window={location:{protocol:'http:'}};
+global.document={readyState:'complete',getElementById:id=>id==='account-login-form'?null:el(id)};
+global.fetch=async path=>{calls.push(path);return {status:200,ok:true,json:async()=>path.endsWith('/session')?
+  {login:'viewer',role,csrf_token:'example'}:{installations:[]}}};
+require(file);
+setImmediate(async()=>{
+  assert.equal(el('account-login').textContent,'viewer');assert.equal(el('account-management').hidden,true);
+  assert.equal(el('rail-admin-link').hidden,true);assert.equal(el('http-account-note').hidden,false);
+  await el('account-create-form').submit({preventDefault(){}});
+  assert.deepEqual(calls,['/v1/account/web/session','/v1/account/web/installations']);
+});'''
+    subprocess.run([node, "-e", harness, str(WEB_DIR / "account.js"), role], check=True)
