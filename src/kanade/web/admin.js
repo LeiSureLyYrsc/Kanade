@@ -16,6 +16,8 @@
   "use strict";
 
   var csrfToken = null;
+  var savedService = null;
+  var editingNode = null;
 
   function byId(id) {
     return document.getElementById(id);
@@ -49,6 +51,7 @@
    * falls back to the server's message field. */
   var CODE_MESSAGES = {
     credential_not_configured: "启用 Relay 前，请先在服务端密钥库部署该引用名与版本对应的 Cloudflare TURN key。",
+    turn_not_configured: "启用 coturn 前，请配置并启用至少一个已部署共享密钥的 TURN 节点。",
     last_stun_node: "STUN 开启时不能移除或停用最后一个有效 STUN 节点；请先加替代节点，或在策略中关闭 STUN。",
     ice_service_not_found: "服务策略不存在。",
     ice_server_not_found: "节点不存在，可能已被删除，请刷新。",
@@ -162,12 +165,14 @@
   // --------------------------------------------------------- service policy
 
   function renderService(svc) {
+    savedService = svc;
     byId("svc-provider").value = svc.provider === "coturn" ? "coturn" : "cloudflare";
     byId("svc-stun").checked = !!svc.stun_enabled;
     byId("svc-relay").checked = !!svc.relay_enabled;
     byId("svc-ref").value = svc.credential_ref || "";
     byId("svc-keyver").value = svc.key_version || "";
     byId("svc-revision").textContent = "配置修订号：" + svc.revision;
+    syncServiceFields();
 
     setStatusBadge(byId("svc-status"), svc.status);
     byId("svc-last-issue").textContent = ISSUE_LABELS[svc.last_issue_status] || svc.last_issue_status || "—";
@@ -187,18 +192,36 @@
 
   async function loadService() {
     var svc = await api("/v1/admin/ice-services/default");
-    renderService(svc);
+    if (!savedService || Object.keys(collectService()).length === 0) renderService(svc);
+    byId("svc-save").disabled = false;
+  }
+
+  function changed(before, after) {
+    return Object.fromEntries(Object.entries(after).filter(function (entry) {
+      return JSON.stringify(entry[1]) !== JSON.stringify(before[entry[0]] ?? null);
+    }));
+  }
+
+  function syncServiceFields() {
+    var cloudflare = byId("svc-provider").value === "cloudflare";
+    var details = byId("svc-cloudflare");
+    details.hidden = !cloudflare;
+    byId("svc-ref").disabled = byId("svc-keyver").disabled = !cloudflare;
+    if (cloudflare && byId("svc-relay").checked && !byId("svc-ref").value) details.open = true;
   }
 
   function collectService() {
     var keyVersion = byId("svc-keyver").value.trim();
-    return {
+    var payload = {
       provider: byId("svc-provider").value,
       stun_enabled: byId("svc-stun").checked,
-      relay_enabled: byId("svc-relay").checked,
-      credential_ref: byId("svc-ref").value.trim() || null,
-      key_version: keyVersion ? parseInt(keyVersion, 10) : null
+      relay_enabled: byId("svc-relay").checked
     };
+    if (payload.provider === "cloudflare") {
+      payload.credential_ref = byId("svc-ref").value.trim() || null;
+      payload.key_version = keyVersion ? Number(keyVersion) : null;
+    }
+    return changed(savedService, payload);
   }
 
   // ----------------------------------------------------------------- nodes
@@ -269,6 +292,7 @@
   function showNodeForm(title) {
     byId("node-form-legend").textContent = title;
     byId("node-form").hidden = false;
+    syncNodeFields();
   }
 
   function hideNodeForm() {
@@ -277,6 +301,8 @@
   }
 
   function startNewNode() {
+    editingNode = null;
+    byId("node-kind").disabled = false;
     byId("node-form").reset();
     byId("node-id").value = "";
     byId("node-priority").value = "100";
@@ -286,6 +312,8 @@
   }
 
   function startEditNode(server) {
+    editingNode = server;
+    byId("node-kind").disabled = true;
     byId("node-id").value = server.id;
     byId("node-kind").value = server.kind;
     byId("node-urls").value = (server.urls || []).join("\n");
@@ -296,7 +324,14 @@
     byId("node-secretref").value = server.secret_ref || "";
     byId("node-keyver").value = server.key_version || "";
     showNodeForm("编辑节点");
-    byId("node-kind").focus();
+    byId("node-urls").focus();
+  }
+
+  function syncNodeFields() {
+    var turn = byId("node-kind").value === "turn";
+    byId("node-turn-fields").hidden = !turn;
+    ["node-realm", "node-secretref", "node-keyver"].forEach(function (id) { byId(id).disabled = !turn; });
+    byId("node-urls").placeholder = turn ? "turn:turn.example.com:3478" : "stun:stun.example.com:3478";
   }
 
   function collectNode() {
@@ -306,16 +341,19 @@
       .filter(function (u) { return u.length > 0; });
     var priority = parseInt(byId("node-priority").value, 10);
     var keyVersion = byId("node-keyver").value.trim();
-    return {
+    var payload = {
       kind: byId("node-kind").value,
       urls: urls,
       region: byId("node-region").value.trim() || null,
       priority: isNaN(priority) ? 100 : priority,
-      enabled: byId("node-enabled").checked,
-      realm: byId("node-realm").value.trim() || null,
-      secret_ref: byId("node-secretref").value.trim() || null,
-      key_version: keyVersion ? parseInt(keyVersion, 10) : null
+      enabled: byId("node-enabled").checked
     };
+    if (payload.kind === "turn") {
+      payload.realm = byId("node-realm").value.trim() || null;
+      payload.secret_ref = byId("node-secretref").value.trim() || null;
+      payload.key_version = keyVersion ? Number(keyVersion) : null;
+    }
+    return payload;
   }
 
   async function submitNode(event) {
@@ -334,9 +372,11 @@
 
     try {
       if (id) {
+        var updates = changed(editingNode, payload);
+        if (!Object.keys(updates).length) { hideNodeForm(); return; }
         await api("/v1/admin/ice-servers/" + encodeURIComponent(id), {
           method: "PATCH",
-          json: payload,
+          json: updates,
           write: true
         });
       } else {
@@ -375,11 +415,14 @@
     event.preventDefault();
     clearBanner();
     var submitBtn = event.target.querySelector("button[type=submit]");
+    if (!savedService || submitBtn.disabled) return;
+    var updates = collectService();
+    if (!Object.keys(updates).length) return;
     submitBtn.disabled = true;
     try {
       var svc = await api("/v1/admin/ice-services/default", {
         method: "PATCH",
-        json: collectService(),
+        json: updates,
         write: true
       });
       renderService(svc);
@@ -403,12 +446,17 @@
   // ------------------------------------------------------------------ boot
 
   async function boot() {
-    var session = await api("/v1/account/web/session");
+    var session;
+    try { session = await api("/v1/account/web/session"); }
+    catch (err) { if (err.message !== "session expired") showBanner(err.message); return; }
     csrfToken = session.csrf_token;
 
     byId("who").textContent = session.login;
 
     byId("svc-form").addEventListener("submit", submitService);
+    byId("svc-provider").addEventListener("change", syncServiceFields);
+    byId("svc-relay").addEventListener("change", syncServiceFields);
+    byId("node-kind").addEventListener("change", syncNodeFields);
     byId("node-form").addEventListener("submit", submitNode);
     byId("node-new").addEventListener("click", startNewNode);
     byId("node-cancel").addEventListener("click", hideNodeForm);
@@ -416,6 +464,7 @@
 
     try {
       await Promise.all([loadService(), loadNodes()]);
+      byId("node-new").disabled = false;
     } catch (err) {
       showBanner(err.message || "载入配置失败，请刷新重试。");
     }

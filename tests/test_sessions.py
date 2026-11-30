@@ -1045,6 +1045,14 @@ def test_revoked_installation_blocks_further_actions(
     identity_store.revoke_installation(db, client_row)
     db.commit()
 
+    closed = _session_row(db, live_session["session_id"])
+    assert closed.closed_reason == turn_domain.REASON_INSTALLATION_REVOKED
+    assert all(ticket.revoked_at is not None for ticket in _tickets(db, closed.id))
+    assert set(db.scalars(select(pairing_store.OutboxEvent.installation_id).where(
+        pairing_store.OutboxEvent.type == sessions_repo.EVENT_SESSION_CLOSED,
+        pairing_store.OutboxEvent.object_id == closed.id,
+    ))) == {alice.host.id, alice.client.id}
+
     # The bearer token is revoked with the installation, so the API refuses at
     # authentication (401).  The session lane's own recheck is asserted directly
     # so a re-enabled token can never resurrect the session.

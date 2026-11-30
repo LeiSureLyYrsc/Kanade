@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kanade · 用户管理</title>
+<link rel="stylesheet" href="/web/admin.css">
+<link rel="stylesheet" href="/web/account.css">
+<script src="/web/account.js" defer></script>
+</head>
+<body class="account-body">
+<a class="skip-link" href="#account-main">跳到主要内容</a>
+<header class="account-topbar">
+  <a class="account-brand" href="/admin"><span class="brand-mark" aria-hidden="true">奏</span><span><strong>Kanade</strong><small>管理员门户</small></span></a>
+  <div class="account-top-actions"><a class="btn btn-ghost" href="/">返回个人空间</a><span id="account-session-status" class="session-chip" role="status">正在验证账户…</span><button id="account-logout" class="btn btn-ghost" type="button" disabled>退出登录</button></div>
+</header>
+<div class="account-frame">
+  <nav class="account-rail" aria-label="管理员导航"><span class="rail-label">管理空间</span><a class="rail-link" href="/admin">管理概览</a><a class="rail-link rail-link-active" href="/admin/accounts" aria-current="page">用户管理</a><a class="rail-link" href="/admin/ice">ICE 管理</a></nav>
+  <main id="account-main" class="account-main">
+    <section class="account-hero"><div class="hero-copy"><span class="eyebrow">ADMINISTRATION / ACCESS</span><h1>用户管理<span class="hero-period">.</span></h1><p>管理可以登录 Kanade 的账户。</p></div></section>
+    <div id="account-banner" class="banner" role="alert" hidden></div>
+    <section id="account-management" class="account-panel management-panel" aria-labelledby="management-title" hidden>
+      <div class="panel-heading"><h2 id="management-title">创建账户</h2></div>
+      <p class="panel-intro">仅为你信任的成员创建账户。</p>
+      <form id="account-create-form" class="account-create-form" autocomplete="off">
+        <div class="field"><label for="new-account-login">账户名称</label><input type="text" id="new-account-login" name="login" required maxlength="320" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+        <div class="field"><label for="new-account-password">初始密码</label><input type="password" id="new-account-password" name="password" required maxlength="1024" autocomplete="new-password"></div>
+        <div class="field"><label for="new-account-role">账户角色</label><select id="new-account-role" name="role"><option value="user">用户</option><option value="admin" id="new-account-admin-option" hidden disabled>管理员</option></select></div>
+        <button id="account-create-submit" type="submit" class="btn btn-primary">创建账户</button>
+      </form>
+      <p id="owner-admin-note" class="owner-note" hidden>只有所有者可以创建管理员。</p>
+      <div class="accounts-table-wrap"><table class="accounts-table"><caption class="visually-hidden">Kanade 账户列表</caption><thead><tr><th scope="col">账户</th><th scope="col">角色</th></tr></thead><tbody id="accounts-body"><tr><td colspan="2" class="table-loading">正在读取账户…</td></tr></tbody></table></div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

@@ -706,7 +706,7 @@ def lock_installations(
         row = db.execute(
             select(Installation)
             .where(Installation.id == installation_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         ).scalar_one_or_none()
         if row is not None:

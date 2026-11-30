@@ -107,7 +107,7 @@ code() { # <method> <path> [extra curl args...]
 
 echo "==> verifying pages and TLS"
 [ "$(code GET /)" = 200 ]
-for alias in /login /account /account/login /admin/ice; do
+for alias in /login /account /account/login /admin /admin/accounts /admin/ice; do
   [ "$(code GET "$alias" -D "$WORK/headers")" = 303 ]
   tr -d '\r' < "$WORK/headers" | grep -iqx 'location: /'
 done
@@ -135,6 +135,10 @@ CSRF="$(jq -er 'select(.role == "owner") | .csrf_token | select(length > 0)' <<<
 unset SESSION_BODY
 
 [ "$(code GET / -b "$WORK/cookies.txt")" = 200 ]
+[ "$(code GET /devices -b "$WORK/cookies.txt")" = 200 ]
+[ "$(code GET /authorize -b "$WORK/cookies.txt")" = 200 ]
+[ "$(code GET /admin -b "$WORK/cookies.txt")" = 200 ]
+[ "$(code GET /admin/accounts -b "$WORK/cookies.txt")" = 200 ]
 [ "$(code GET /admin/ice -b "$WORK/cookies.txt")" = 200 ]
 [ "$(code PATCH /v1/admin/ice-services/default -b "$WORK/cookies.txt" \
     -H "Origin: $BASE" -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \

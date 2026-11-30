@@ -80,7 +80,6 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from kanade.persistence import identity as store
@@ -408,6 +407,15 @@ CurrentDevice = Annotated[store.DevicePrincipal, Depends(current_device)]
 AnonymousBearer = Annotated[str | None, Depends(_bearer_value)]
 
 
+def current_account(principal: CurrentUser) -> store.UserPrincipal:
+    if principal.installation is not None:
+        raise _error(403, "account_required", "this endpoint requires an account access token")
+    return principal
+
+
+CurrentAccount = Annotated[store.UserPrincipal, Depends(current_account)]
+
+
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
@@ -625,7 +633,7 @@ def logout(
     must belong to the same account as the caller's own credential.
 
     With no credential at all the call is a no-op ``204``.  ``all_families``
-    requires a valid credential and revokes every family of that account.
+    requires an account bearer and revokes every family of that account.
     """
     principal: store.UserPrincipal | None = None
     if token:
@@ -659,6 +667,7 @@ def logout(
     if payload.all_families:
         if principal is None:
             raise _unauthorized("token_missing", "all_families requires a valid credential")
+        current_account(principal)
         store.revoke_user_families(db, principal.user_id)
         families = {fid: uid for fid, uid in families.items() if uid == principal.user_id}
 
@@ -712,7 +721,7 @@ def device_challenge(
     ip_key = store.throttle_key("device_login_issue_ip", _client_ip(request))
     _issuance_or_429(db, ip_key, "device_login_issue_ip")
 
-    installation = store.get_installation(db, payload.installation_id)
+    installation = store.lock_installation(db, payload.installation_id)
     if installation is None or installation.revoked_at is not None:
         db.commit()
         raise _error(
@@ -759,7 +768,7 @@ def device_token(
     throttle_id = store.throttle_key("device_login", challenge.installation_id)
     _throttle_or_429(db, throttle_id, "device_login")
 
-    installation = store.get_installation(db, challenge.installation_id)
+    installation = store.lock_installation(db, challenge.installation_id)
     if installation is None or installation.revoked_at is not None:
         raise _error(
             status.HTTP_401_UNAUTHORIZED,
@@ -812,7 +821,7 @@ def device_token(
 )
 def installation_challenge(
     payload: InstallationChallengeIn,
-    principal: CurrentUser,
+    principal: CurrentAccount,
     request: Request,
     db: Annotated[Session, Depends(get_db)],
 ) -> ChallengeOut:
@@ -825,13 +834,8 @@ def installation_challenge(
     _throttle_or_429(db, account_key, "enrollment")
     _throttle_or_429(db, ip_key, "enrollment_ip")
 
-    existing = store.find_active_installation(db, principal.user_id, public_key)
-    if existing is not None and existing.role != payload.role:
-        raise _error(
-            status.HTTP_409_CONFLICT,
-            "installation_role_conflict",
-            "this key is already registered with a different role",
-        )
+    store.lock_installation_key(db, public_key)
+    _check_enrollment_key(db, principal.user_id, payload.role, public_key, legacy=True)
 
     # Budget successful challenge creation too, otherwise a always-succeeding
     # caller could create unbounded challenge rows.
@@ -863,7 +867,7 @@ def installation_challenge(
 )
 def create_installation(
     payload: InstallationCreateIn,
-    principal: CurrentUser,
+    principal: CurrentAccount,
     response: Response,
     db: Annotated[Session, Depends(get_db)],
 ) -> InstallationCreatedOut:
@@ -896,6 +900,8 @@ def create_installation(
             "signature does not verify for the submitted public key",
         )
 
+    store.lock_installation_key(db, public_key)
+    existing = _check_enrollment_key(db, principal.user_id, challenge.role, public_key, legacy=True)
     try:
         store.consume_challenge(
             db, challenge.id, purpose=store.PURPOSE_ENROLLMENT, user_id=principal.user_id
@@ -905,7 +911,6 @@ def create_installation(
         _raise_identity(exc)
         raise  # pragma: no cover
 
-    existing = store.find_active_installation(db, principal.user_id, public_key)
     if existing is not None:
         response.status_code = status.HTTP_200_OK
         db.commit()
@@ -915,31 +920,10 @@ def create_installation(
             tokens=None,
         )
 
-    try:
-        installation = store.create_installation(
-            db,
-            owner_id=principal.user_id,
-            role=challenge.role,
-            public_key=public_key,
-            key_version=int(challenge.key_version or 1),
-            label=challenge.label,
-        )
-    except IntegrityError:
-        # Another request enrolled the same key between our check and insert;
-        # the partial unique index is the source of truth.  Treat it exactly as
-        # the idempotent case rather than surfacing a 500.  Rolling back also
-        # un-burns the challenge, which is safe: a replay can only ever return
-        # this same existing installation, never create a second one.
-        db.rollback()
-        existing = store.find_active_installation(db, principal.user_id, public_key)
-        if existing is None:  # pragma: no cover - index violation without a row
-            raise
-        response.status_code = status.HTTP_200_OK
-        return InstallationCreatedOut(
-            installation=InstallationOut.model_validate(existing),
-            created=False,
-            tokens=None,
-        )
+    installation = store.create_installation(
+        db, owner_id=principal.user_id, role=challenge.role, public_key=public_key,
+        key_version=int(challenge.key_version or 1), label=challenge.label,
+    )
     issued = store.issue_tokens(
         db,
         user_id=principal.user_id,
@@ -984,6 +968,22 @@ def read_installation(
     return InstallationOut.model_validate(installation)
 
 
+def _check_enrollment_key(db: Session, owner_id: str, role: str, key: str, *, legacy: bool = False) -> store.Installation | None:
+    try:
+        return store.check_enrollment_key(db, owner_id, role, key)
+    except store.RoleError as exc:
+        if legacy:
+            existing = store.find_active_installation(db, owner_id, key)
+            if existing is not None and existing.role != role:
+                raise _error(409, "installation_role_conflict", "this key is already registered with a different role") from exc
+        raise _error(409, exc.code, exc.message) from exc
+
+
+@router.delete("/installations/self", status_code=204, summary="Sign out and revoke this device")
+def delete_self_installation(principal: CurrentDevice, db: Annotated[Session, Depends(get_db)]) -> Response:
+    return delete_installation(principal.installation.id, principal, db)
+
+
 @router.delete(
     "/installations/{installation_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -999,6 +999,8 @@ def delete_installation(
     This stops Kanade grants from being usable; it does not remove Sunshine's
     native certificate trust (see PLAN section 3).
     """
+    if principal.installation is not None and principal.installation.id != installation_id:
+        raise _error(403, "account_required", "only an account access token can remove another device")
     installation = store.get_installation(db, installation_id)
     if installation is None or installation.owner_id != principal.user_id:
         raise _error(status.HTTP_404_NOT_FOUND, "installation_not_found", "installation not found")

@@ -103,6 +103,10 @@ jobs:
                       "kanade/web/admin.css",
                       "kanade/web/account-login.html",
                       "kanade/web/account.html",
+                      "kanade/web/devices.html",
+                      "kanade/web/authorize.html",
+                      "kanade/web/admin-home.html",
+                      "kanade/web/admin-accounts.html",
                       "kanade/web/account.js",
                   ):
                       assert any(n.endswith(asset) for n in names), (

@@ -36,6 +36,7 @@ from sqlalchemy import (
     String,
     case,
     delete,
+    func,
     select,
     text,
     update,
@@ -626,6 +627,29 @@ def get_installation(db: Session, installation_id: str) -> Installation | None:
     return db.get(Installation, installation_id)
 
 
+def lock_installation(db: Session, installation_id: str) -> Installation | None:
+    # NO KEY UPDATE conflicts with writers while remaining compatible with FK
+    # checks on the other participant's outbox events during concurrent closes.
+    return db.scalar(select(Installation).where(Installation.id == installation_id)
+                     .with_for_update(key_share=True).execution_options(populate_existing=True))
+
+
+def lock_installation_key(db: Session, public_key: str) -> None:
+    """Serialize key ownership changes even before there is an installation row."""
+    if db.get_bind().dialect.name == "postgresql":
+        digest = hashlib.sha256(b"kanade.installation.key:" + public_key.encode("ascii")).digest()
+        db.execute(select(func.pg_advisory_xact_lock(int.from_bytes(digest[:8], "big", signed=True))))
+
+
+def check_enrollment_key(db: Session, owner_id: str, role: str, public_key: str) -> Installation | None:
+    """Call under the canonical key lock; revoked keys are permanent tombstones."""
+    rows = db.scalars(select(Installation).where(Installation.public_key == public_key)
+                      .execution_options(populate_existing=True)).all()
+    if any(row.is_revoked or row.owner_id != owner_id or row.role != role for row in rows):
+        raise RoleError("installation_key_in_use", "installation key is unavailable; use a new key")
+    return rows[0] if rows else None
+
+
 def find_active_installation(db: Session, owner_id: str, public_key: str) -> Installation | None:
     """Find the owner's active installation for a key, comparing canonically.
 
@@ -694,19 +718,34 @@ def revoke_installation(db: Session, installation: Installation, *, now: int | N
     Returns the number of refresh-session rows revoked.  Does not touch
     Sunshine's native trust: Kanade revocation is not a certificate removal.
     """
+    from kanade.domain.turn import close_sessions_for_installation
+    from kanade.persistence.device_grants import DeviceGrant
+
+    lock_installation_key(db, installation.public_key)
+    installation = lock_installation(db, installation.id)
+    if installation is None:
+        return 0
     ts = sec.utc_now_ts() if now is None else int(now)
     if installation.revoked_at is None:
         installation.revoked_at = ts
-    db.execute(
-        update(AccessToken)
-        .where(AccessToken.installation_id == installation.id, AccessToken.revoked_at.is_(None))
-        .values(revoked_at=ts)
-    )
+    # Match family and account logout: lock refresh rows before access rows.
     result = db.execute(
         update(RefreshSession)
         .where(RefreshSession.installation_id == installation.id, RefreshSession.revoked_at.is_(None))
         .values(revoked_at=ts)
     )
+    db.execute(
+        update(AccessToken)
+        .where(AccessToken.installation_id == installation.id, AccessToken.revoked_at.is_(None))
+        .values(revoked_at=ts)
+    )
+    db.execute(update(DeviceGrant).where(
+        DeviceGrant.public_key == installation.public_key,
+        DeviceGrant.status.in_(("pending", "approved")),
+    ).values(status="revoked"))
+    # Session-creation and renewal check the same installation row lock. Pairing
+    # grants cannot authorize a revoked installation (ensure_grant_usable).
+    close_sessions_for_installation(db, installation.id, now=ts)
     db.flush()
     return int(result.rowcount or 0)
 
@@ -883,6 +922,9 @@ THROTTLE_POLICIES: dict[str, tuple[int, int, int]] = {
     "refresh_issue_ip": (240, 3600, 300),
     "host_binding_issue": (10, 300, 300),
     "host_binding_issue_ip": (60, 300, 300),
+    "device_grant_issue_ip": (40, 600, 600),
+    "device_grant_issue_global": (3000, 600, 600),
+    "device_grant_poll_ip": (480, 60, 60),
     "host_binding_issue_global": (240, 300, 300),
     "host_binding_redeem_ip": (120, 60, 60),
     # Either participant may refresh a 600s credential. Bound both a noisy
@@ -1228,6 +1270,8 @@ def rotate_refresh_token(db: Session, refresh_token: str, *, now: int | None = N
         raise RefreshError("refresh_invalid", "refresh token is not recognised")
 
     digest = sec.token_hash(refresh_token)
+    # The lookup and refresh below are plain reads. Take the installation
+    # lock before any refresh-row write, matching installation revocation.
     row = db.execute(select(RefreshSession).where(RefreshSession.token_hash == digest)).scalar_one_or_none()
     if row is None:
         raise RefreshError("refresh_invalid", "refresh token is not recognised")
@@ -1241,14 +1285,11 @@ def rotate_refresh_token(db: Session, refresh_token: str, *, now: int | None = N
     # clients cannot distinguish "re-enrol" from "log in again".
     installation: Installation | None = None
     if row.installation_id:
-        installation = db.execute(
-            select(Installation)
-            .where(Installation.id == row.installation_id)
-            .execution_options(populate_existing=True)
-        ).scalar_one_or_none()
+        installation = lock_installation(db, row.installation_id)
         if installation is None or installation.revoked_at is not None:
             revoke_family(db, row.family_id, now=ts)
             raise RefreshError("installation_revoked", "installation was revoked")
+        db.refresh(row)
 
     if row.revoked_at is not None:
         raise RefreshError("refresh_invalid", "refresh token was revoked")

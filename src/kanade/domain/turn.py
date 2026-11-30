@@ -316,8 +316,9 @@ def _close_rows(
     """
 
     closed = 0
-    for session in sorted(rows, key=lambda row: str(row.id)):
-        if session.closed_at is not None:
+    for session_id in sorted({str(row.id) for row in rows}):
+        session = sessions_repo.lock_session(db, session_id)
+        if session is None or session.closed_at is not None:
             continue
         sessions_repo.terminate_session(
             db,

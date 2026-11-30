@@ -53,7 +53,8 @@ def test_legacy_entry_redirects_to_portal(web, path):
 
 
 @pytest.mark.parametrize("guard_status,expected", [(401, 303), (403, 403), (200, 200)])
-def test_ice_settings_access(web, monkeypatch, guard_status, expected):
+@pytest.mark.parametrize("path,title", [("/admin", "管理员门户"), ("/admin/accounts", "用户管理"), ("/admin/ice", "ICE 管理")])
+def test_admin_page_access(web, monkeypatch, guard_status, expected, path, title):
     from kanade.api import ice_pages
 
     def guard(request, db):
@@ -62,10 +63,12 @@ def test_ice_settings_access(web, monkeypatch, guard_status, expected):
         return SimpleNamespace(role="admin")
 
     monkeypatch.setattr(ice_pages, "get_web_admin", guard)
-    response = web.get("/admin/ice", follow_redirects=False)
+    response = web.get(path, follow_redirects=False)
     assert response.status_code == expected
     if expected == 303:
         assert response.headers["location"] == "/"
+    if expected == 200:
+        assert f"<title>Kanade · {title}</title>" in response.text
 
 
 @pytest.mark.parametrize("role", ["user", "admin", "owner"])
@@ -75,24 +78,40 @@ def test_live_account_roles_receive_account_shell(web, monkeypatch, role):
 
     response = web.get("/", follow_redirects=False)
     assert response.status_code == 200
-    assert "我的设备" in response.text
+    assert 'href="/devices"' in response.text
+    assert 'id="installations-list"' not in response.text
+    assert 'id="account-management"' not in response.text
     assert "account.js" in response.text
     assert "Content-Security-Policy" in response.headers
     assert "Cache-Control" in response.headers
 
 
-def test_account_login_shell_is_public_but_same_origin_and_clear_about_roles(web, monkeypatch):
+@pytest.mark.parametrize("path", ["/", "/devices", "/authorize?code=0123456789ABCDEF"])
+def test_account_login_shell_is_public_but_same_origin_and_clear_about_roles(web, monkeypatch, path):
     def unauthorized(_request, _db):
         raise HTTPException(status_code=401)
 
     monkeypatch.setattr(admin_web_auth, "get_web_account", unauthorized)
-    response = web.get("/", follow_redirects=False)
+    response = web.get(path, follow_redirects=False)
     assert response.status_code == 200
     assert "Kanade · 账户登录" in response.text
     assert 'href="/login"' not in response.text
     assert "原生 PIN 仍在 Foundation 面板输入" in response.text
     assert "https://" not in response.text
     assert "Content-Security-Policy" in response.headers
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "0123456789ABCDEF" not in response.text
+
+
+@pytest.mark.parametrize("path,marker", [("/devices", 'id="installations-list"'), ("/authorize?code=0123456789ABCDEF", 'id="consent-review"')])
+def test_account_tools_have_distinct_guarded_shells(web, monkeypatch, path, marker):
+    monkeypatch.setattr(admin_web_auth, "get_web_account", lambda _request, _db: SimpleNamespace(role="user"))
+    response = web.get(path)
+    assert response.status_code == 200
+    assert marker in response.text
+    assert "0123456789ABCDEF" not in response.text
+    assert 'id="account-management"' not in response.text
 
 
 def test_account_assets_are_csp_protected_and_html_is_not_publicly_fetchable(web):
@@ -104,7 +123,7 @@ def test_account_assets_are_csp_protected_and_html_is_not_publicly_fetchable(web
         assert "'self'" in response.headers["Content-Security-Policy"]
     css = web.get("/web/account.css").text
     assert "[hidden] { display: none !important; }" in css
-    for name in ("account.html", "account-login.html", "login.html", "login.js"):
+    for name in ("account.html", "account-login.html", "login.html", "login.js", "devices.html", "authorize.html", "admin-accounts.html", "admin-home.html"):
         assert web.get("/web/" + name).status_code == 404
 
 
@@ -139,8 +158,8 @@ def test_account_page_has_only_same_origin_assets_and_owner_scoped_admin_option(
     assert 'href="/web/admin.css"' in shell
     assert 'href="/web/account.css"' in shell
     assert 'src="/web/account.js"' in shell
-    assert 'id="new-account-admin-option" hidden' in shell
-    assert 'id="rail-admin-link" href="/admin/ice" hidden' in shell
+    assert 'id="new-account-admin-option" hidden' in (WEB_DIR / "admin-accounts.html").read_text(encoding="utf-8")
+    assert 'id="rail-admin-link" href="/admin" hidden' in shell
     assert 'href="/login"' not in login
 
 
@@ -172,11 +191,12 @@ def test_single_step_login(scheme):
 const assert = require('node:assert/strict');
 const [file, protocol] = process.argv.slice(1);
 const origin = protocol + '//lan.example:8090';
-global.window = {location:{protocol, origin, replace(path){assert.equal(path,"/")}}};
+global.location = {protocol, origin, pathname:'/', search:'', replace(path){assert.equal(path,"/")}};
+global.window = {location};
 const nodes = {}, posts = [];
 function el(id) { return nodes[id] ||= {hidden:true, value:'sample', focus(){this.focused=true},
   addEventListener(name, fn){this[name]=fn}, querySelector: el, showModal(){this.open=true}}; }
-global.document = {readyState:'complete', getElementById:id=>id==='account-logout'?null:el(id),
+global.document = {readyState:'complete', getElementById:id=>['account-logout','consent-status','revoke-dialog'].includes(id)?null:el(id),
   querySelector:()=>({parentElement:{}})};
 global.fetch = async (path, opts)=>{posts.push([path,opts]); return {ok:true,status:204}};
 require(file);
@@ -204,14 +224,13 @@ const assert=require('node:assert/strict'); const [file,role,protocol]=process.a
 const nodes={}, calls=[];
 function el(id){return nodes[id]||={hidden:true,appendChild(){},setAttribute(){},addEventListener(n,f){this[n]=f}}}
 global.window={location:{protocol}};
-global.document={createElement:()=>({appendChild(){}}),readyState:'complete',getElementById:id=>id==='account-login-form'?null:el(id)};
+global.document={createElement:()=>({appendChild(){}}),readyState:'complete',getElementById:id=>['account-login-form','installations-list','consent-status','revoke-dialog'].includes(id)?null:el(id)};
 global.fetch=async path=>{calls.push(path);return {status:200,ok:true,json:async()=>path.endsWith('/session')?
   {login:'viewer',role,csrf_token:'example'}:{installations:[],accounts:[]}}};
 require(file);
 setImmediate(async()=>{
   assert.equal(el('account-login').textContent,'viewer');assert.equal(el('account-management').hidden,role==='user');
   assert.equal(el('rail-admin-link').hidden,role==='user');
-  assert.equal(el('rail-accounts-link').hidden,role==='user');
   assert.equal(el('new-account-admin-option').hidden,role!=='owner');
   assert.equal(calls.includes('/v1/admin/accounts'),role!=='user');
   assert.equal(calls.filter(p=>p.endsWith('/session')).length,1);

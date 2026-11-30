@@ -127,33 +127,27 @@ def redeem(payload: RedeemIn, request: Request, db: Db) -> RedeemOut:
     if not sec.verify_signature(key, message, payload.proof):
         raise invalid()
 
+    store.lock_installation_key(db, key)
     binding = db.scalar(select(HostBinding).where(
         HostBinding.code_hash == _digest(payload.code), HostBinding.public_key == key,
     ).with_for_update())
     if binding is None or binding.expires_at <= sec.utc_now_ts():
         raise invalid()
 
-    # Serialize different codes for the same key, including codes issued by
-    # different accounts. A consumed code is never reset to pending.
-    lock_id = int.from_bytes(hashlib.sha256(b"kanade.host.bind.key:" + key.encode()).digest()[:8],
-                             "big", signed=True)
-    db.execute(select(func.pg_advisory_xact_lock(lock_id)))
     owner = db.scalar(select(store.User).where(store.User.id == binding.owner_id).with_for_update(read=True))
     if owner is None or owner.is_disabled:
         raise invalid()
-    installations = db.scalars(select(store.Installation).where(
-        store.Installation.public_key == key,
-    ).order_by(store.Installation.id).with_for_update()).all()
-    if binding.expires_at <= sec.utc_now_ts() or any(row.owner_id != owner.id for row in installations):
+    if binding.expires_at <= sec.utc_now_ts():
         raise invalid()
-    active = next((row for row in installations if not row.is_revoked), None)
+    try:
+        active = store.check_enrollment_key(db, owner.id, "host", key)
+    except store.RoleError:
+        raise invalid() from None
     if binding.installation_id is not None:
         if active is None or active.id != binding.installation_id or active.role != "host":
             raise invalid()
     else:
         if active is None:
-            if installations:
-                raise invalid()  # A revoked key must be replaced, not silently re-enrolled.
             active = store.create_installation(db, owner_id=owner.id, role="host", public_key=key,
                                                label=binding.label)
         elif active.role != "host":

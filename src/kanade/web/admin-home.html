@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kanade · 管理员门户</title>
+<link rel="stylesheet" href="/web/admin.css">
+<link rel="stylesheet" href="/web/account.css">
+<script src="/web/account.js" defer></script>
+</head>
+<body class="account-body">
+<a class="skip-link" href="#account-main">跳到主要内容</a>
+<header class="account-topbar">
+  <a class="account-brand" href="/admin"><span class="brand-mark" aria-hidden="true">奏</span><span><strong>Kanade</strong><small>管理员门户</small></span></a>
+  <div class="account-top-actions"><a class="btn btn-ghost" href="/">返回个人空间</a><span id="account-session-status" class="session-chip" role="status">正在验证账户…</span><button id="account-logout" class="btn btn-ghost" type="button" disabled>退出登录</button></div>
+</header>
+<div class="account-frame">
+  <nav class="account-rail" aria-label="管理员导航"><span class="rail-label">管理空间</span><a class="rail-link rail-link-active" href="/admin" aria-current="page">管理概览</a><a class="rail-link" href="/admin/accounts">用户管理</a><a class="rail-link" href="/admin/ice">ICE 管理</a></nav>
+  <main id="account-main" class="account-main">
+    <section class="account-hero"><div class="hero-copy"><span class="eyebrow">KANADE / ADMINISTRATION</span><h1>管理员门户<span class="hero-period">.</span></h1><p>在这里管理 Kanade 的账户访问与连接配置。</p></div></section>
+    <div id="account-banner" class="banner" role="alert" hidden></div>
+    <div class="portal-tiles">
+      <a class="account-panel portal-tile" href="/admin/accounts"><span class="eyebrow">01 / ACCESS</span><h2>用户管理 <span aria-hidden="true">↗</span></h2><p>查看账户列表，为可信任的成员创建账户。</p></a>
+      <a class="account-panel portal-tile" href="/admin/ice"><span class="eyebrow">02 / NETWORK</span><h2>ICE 管理 <span aria-hidden="true">↗</span></h2><p>调整 STUN 与 TURN 中继策略，管理节点和凭证引用。</p></a>
+    </div>
+  </main>
+</div>
+</body>
+</html>

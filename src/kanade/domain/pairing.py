@@ -1330,6 +1330,8 @@ def issue_grant(
 ) -> tuple[Grant, bool]:
     """Create (or reuse) the single active grant for a request's triple."""
 
+    from kanade.persistence.sessions import lock_installations
+
     existing = _active_grant(
         db,
         host_id=request.host_id,
@@ -1337,6 +1339,10 @@ def issue_grant(
         client_installation_id=request.client_installation_id,
         for_update=True,
     )
+    participants = (request.client_installation_id, host.host_installation_id)
+    locked = lock_installations(db, participants)
+    if any(item not in locked or locked[item].is_revoked for item in participants):
+        raise PairingError("installation_revoked", "A pairing participant is no longer signed in.", http_status=403)
     if existing is not None:
         return existing, False
 
@@ -2493,13 +2499,23 @@ def list_devices(
         select(Host).where(Host.owner_id == user_id).order_by(Host.created_at)
     ).scalars().all()
     host_ids = [host.id for host in hosts]
+    from sqlalchemy.orm import aliased
+
+    client_device = aliased(Installation)
+    host_device = aliased(Installation)
+    live_grants = (
+        select(Grant)
+        .join(Host, Host.id == Grant.host_id)
+        .join(client_device, client_device.id == Grant.client_installation_id)
+        .join(host_device, host_device.id == Host.host_installation_id)
+        .where(Grant.revoked_at.is_(None), client_device.revoked_at.is_(None), host_device.revoked_at.is_(None))
+    )
 
     # Owner view: every active grant on my hosts, whoever it belongs to.
     grants_for_hosts: dict[str, list[Grant]] = {host_id: [] for host_id in host_ids}
     if host_ids:
         for grant in db.execute(
-            select(Grant)
-            .where(Grant.host_id.in_(host_ids), Grant.revoked_at.is_(None))
+            live_grants.where(Grant.host_id.in_(host_ids))
             .order_by(Grant.issued_at)
         ).scalars():
             grants_for_hosts.setdefault(grant.host_id, []).append(grant)
@@ -2507,11 +2523,7 @@ def list_devices(
     # Device view: only grants bound to *this* installation.
     my_grants = (
         db.execute(
-            select(Grant)
-            .where(
-                Grant.client_installation_id == installation_id,
-                Grant.revoked_at.is_(None),
-            )
+            live_grants.where(Grant.client_installation_id == installation_id)
             .order_by(Grant.issued_at)
         )
         .scalars()

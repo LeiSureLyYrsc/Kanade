@@ -8,7 +8,10 @@
   var loggedIn = false;
   var bindingDraft = null;
   var bindingTimer;
-  var ROLE_NAMES = { owner: "Owner", admin: "管理员", user: "用户" };
+  var installations = [];
+  var selectedDevice = null;
+  var DEVICE_NAMES = { host: "Sunshine 服务端", client: "Moonlight 客户端" };
+  var ROLE_NAMES = { owner: "所有者", admin: "管理员", user: "用户" };
   var CODE_MESSAGES = {
     invalid_credentials: "账户或密码不正确。",
     too_many_attempts: "尝试次数过多，请稍后再试。",
@@ -19,10 +22,31 @@
     csrf_token_invalid: "安全校验失败，请刷新页面后重试。",
     admin_required: "此操作需要管理员权限。",
     owner_required: "只有 Owner 可以创建管理员。",
-    login_exists: "这个账户名称已被使用。"
+    login_exists: "这个账户名称已被使用。",
+    grant_not_found: "找不到此授权请求。请回到应用重新发起登录。",
+    grant_denied: "此授权请求已被拒绝。",
+    grant_expired: "此授权请求已过期。请回到应用重新发起登录。",
+    grant_already_decided: "此授权请求已经处理。请回到应用查看结果。",
+    installation_revoked: "此设备授权已被撤销。请回到应用重新发起登录。",
+    installation_key_in_use: "此设备凭据已被使用。请回到应用重新发起登录。"
   };
 
   function byId(id) { return document.getElementById(id); }
+
+  function put(id, text) { var node = byId(id); if (node) node.textContent = text; }
+  function hide(id, hidden) { var node = byId(id); if (node) node.hidden = hidden; }
+
+  function authorizationCode() {
+    if (location.pathname !== "/authorize") return null;
+    var codes = new URLSearchParams(location.search).getAll("code");
+    return codes.length === 1 && codes[0].length > 0 && codes[0].length <= 128 ? codes[0] : null;
+  }
+
+  function loginDestination() {
+    var code = authorizationCode();
+    if (location.pathname === "/authorize") return code ? "/authorize?" + new URLSearchParams({ code: code }) : "/authorize";
+    return location.pathname === "/devices" ? "/devices" : "/";
+  }
 
   function make(tag, className, text) {
     var node = document.createElement(tag);
@@ -74,17 +98,17 @@
       redirect: "error",
       cache: "no-store"
     });
-    if (resp.status === 401 && options.authenticated) {
-      clearAccountData();
-      window.location.replace("/");
-      throw new Error("session expired");
-    }
     if (resp.status === 204) {
       if (!resp.ok) throw new Error("请求失败（HTTP " + resp.status + "）");
       return null;
     }
     var data = null;
     try { data = await resp.json(); } catch (ignore) { data = null; }
+    if (resp.status === 401 && options.authenticated && data?.detail?.code !== "installation_revoked") {
+      clearAccountData();
+      window.location.replace(loginDestination());
+      throw new Error("session expired");
+    }
     if (!resp.ok) throw new Error(errorMessage(resp.status, data, "请求失败"));
     return data;
   }
@@ -125,7 +149,6 @@
     if (panel) panel.hidden = true;
     var adminLink = byId("rail-admin-link");
     if (adminLink) adminLink.hidden = true;
-    byId("rail-accounts-link").hidden = true;
     var createForm = byId("account-create-form");
     if (createForm) createForm.reset();
     var banner = byId("account-banner");
@@ -138,28 +161,66 @@
 
   function roleGlyph(role) { return role === "host" ? "▣" : role === "client" ? "⌑" : "⌘"; }
 
-  function renderInstallations(installations) {
+  function deviceType(role) { return Object.hasOwn(DEVICE_NAMES, role) ? DEVICE_NAMES[role] : "其他设备"; }
+
+  function renderInstallations() {
     var list = byId("installations-list");
     var empty = byId("installations-empty");
-    while (list.firstChild) list.removeChild(list.firstChild);
+    var filter = document.querySelector('[name="device-filter"]:checked').value;
+    var visible = installations.filter(function (item) { return filter === "all" || filter === item.role; });
+    list.replaceChildren();
     list.setAttribute("aria-busy", "false");
-    byId("installations-count").textContent = installations.length + (installations.length === 1 ? " DEVICE" : " DEVICES");
-    empty.hidden = installations.length !== 0;
-    installations.forEach(function (item, index) {
+    put("installations-count", visible.length + " 台设备");
+    empty.hidden = visible.length !== 0;
+    var filtered = filter !== "all";
+    put("empty-title", filtered ? "没有 " + deviceType(filter) : "还没有已授权设备");
+    put("empty-description", filtered ? "可以查看全部设备，或从对应应用发起一次新的登录。" : "在 Moonlight 或 Sunshine 中发起 Kanade 登录，然后在浏览器中核对代码并授权。");
+    hide("device-reset-filter", !filtered);
+    visible.forEach(function (item, index) {
       var card = make("article", "installation-card");
       card.setAttribute("data-order", String(Math.min(index, 4)));
-      card.appendChild(make("span", "installation-glyph", roleGlyph(item.role)));
+      var icon = make("span", "installation-glyph", roleGlyph(item.role));
+      icon.setAttribute("aria-hidden", "true");
+      card.appendChild(icon);
       var detail = make("div", "installation-detail");
-      var label = item.label || (item.role === "host" ? "Kanade 主机" : item.role === "client" ? "Kanade 客户端" : "Kanade 安装");
+      var label = item.label || deviceType(item.role);
       detail.appendChild(make("strong", "installation-name", label));
-      var meta = roleName(item.role);
-      if (item.id) meta += " · " + item.id;
-      detail.appendChild(make("span", "installation-meta", meta));
+      detail.appendChild(make("span", "installation-meta", deviceType(item.role)));
       card.appendChild(detail);
-      var revoked = !!item.revoked_at || item.status === "revoked" || item.revoked === true;
-      card.appendChild(make("span", "installation-state" + (revoked ? " installation-state-revoked" : ""), revoked ? "已撤销" : "已登记"));
+      var remove = make("button", "btn btn-secondary device-remove", "移除");
+      remove.type = "button";
+      remove.setAttribute("aria-label", "移除 " + label);
+      remove.addEventListener("click", function () {
+        selectedDevice = item;
+        put("revoke-device", label + " · " + deviceType(item.role));
+        clearBanner("revoke-error");
+        hide("device-feedback", true);
+        byId("revoke-dialog").showModal();
+      });
+      card.appendChild(remove);
       list.appendChild(card);
     });
+  }
+
+  async function revokeDevice() {
+    var item = selectedDevice;
+    var button = byId("revoke-confirm");
+    var cancel = byId("revoke-cancel");
+    if (!item || button.disabled) return;
+    button.disabled = cancel.disabled = true;
+    clearBanner("revoke-error");
+    try {
+      await request("/v1/account/web/installations/" + encodeURIComponent(item.id), { method: "DELETE", write: true, authenticated: true });
+      installations = installations.filter(function (device) { return device.id !== item.id; });
+      renderInstallations();
+      byId("revoke-dialog").close();
+      document.querySelector('[name="device-filter"]:checked').focus();
+      showBanner("device-feedback", "已移除「" + (item.label || deviceType(item.role)) + "」。");
+    } catch (err) {
+      showBanner("revoke-error", err.message || "无法移除此设备，请重试。");
+    } finally {
+      button.disabled = cancel.disabled = false;
+    }
   }
 
   function renderAccounts(accounts) {
@@ -184,7 +245,11 @@
   async function loadInstallations() {
     var data = await request("/v1/account/web/installations", { authenticated: true });
     if (!loggedIn) return;
-    renderInstallations(Array.isArray(data.installations) ? data.installations : []);
+    installations = (Array.isArray(data.installations) ? data.installations : []).filter(function (item) {
+      return item.id && !(item.revoked_at || item.status === "revoked" || item.revoked === true);
+    });
+    document.querySelector(".device-filters").disabled = false;
+    renderInstallations();
   }
 
   async function loadAccounts() {
@@ -195,21 +260,21 @@
 
   function configureRole(session) {
     accountRole = session.role;
-    byId("account-login").textContent = session.login || "";
-    if (byId("host-binding")) byId("host-binding").hidden = false;
-    byId("account-role").textContent = roleName(session.role);
-    byId("account-avatar").textContent = (session.login || "K").trim().charAt(0).toLocaleUpperCase() || "K";
+    put("account-login", session.login || "");
+    hide("host-binding", false);
+    put("account-role", roleName(session.role));
+    put("account-avatar", (session.login || "K").trim().charAt(0).toLocaleUpperCase() || "K");
     var admin = session.role === "admin" || session.role === "owner";
     var owner = session.role === "owner";
-    byId("account-management").hidden = !admin;
-    byId("rail-admin-link").hidden = !admin;
-    byId("rail-accounts-link").hidden = !admin;
-    byId("new-account-admin-option").hidden = !owner;
-    byId("owner-admin-note").hidden = owner;
-    byId("account-session-status").textContent = roleName(session.role) + " · 已登录";
-    byId("http-account-note").hidden = window.location.protocol !== "http:";
+    hide("account-management", !admin);
+    hide("rail-admin-link", !admin);
+    hide("new-account-admin-option", !owner);
+    if (byId("new-account-admin-option")) byId("new-account-admin-option").disabled = !owner;
+    hide("owner-admin-note", owner);
+    put("account-session-status", session.login + " · " + roleName(session.role));
+    hide("http-account-note", window.location.protocol !== "http:");
     byId("account-logout").disabled = false;
-    if (admin) loadAccounts().catch(function (err) {
+    if (admin && byId("accounts-body")) loadAccounts().catch(function (err) {
       if (loggedIn) showBanner("account-banner", err.message || "账户列表暂时无法读取。");
     });
   }
@@ -220,7 +285,14 @@
       csrfToken = session.csrf_token;
       loggedIn = true;
       configureRole(session);
-      await loadInstallations();
+      if (byId("installations-list")) {
+        try { await loadInstallations(); }
+        catch (err) {
+          byId("installations-list").setAttribute("aria-busy", "false");
+          put("installations-count", "读取失败");
+          showBanner("account-banner", err.message || "设备列表暂时无法读取，请刷新页面重试。");
+        }
+      }
     } catch (err) {
       if (err.message !== "session expired") {
         clearAccountData();
@@ -244,7 +316,7 @@
       payload.password = "";
       passwordInput.value = "";
       await loginRequest;
-      window.location.replace("/");
+      window.location.replace(loginDestination());
     } catch (err) {
       passwordInput.value = "";
       passwordInput.focus();
@@ -400,9 +472,69 @@
     }
   }
 
+  async function bootConsent() {
+    var code = authorizationCode();
+    var status = byId("consent-status");
+    if (!code) {
+      status.textContent = "此链接缺少有效的授权代码。请从应用重新打开授权页面。";
+      return;
+    }
+    var path = "/v1/account/web/device-grants/" + encodeURIComponent(code);
+    var approve = byId("consent-approve");
+    var deny = byId("consent-deny");
+    var match = byId("consent-match");
+    function finish(message) {
+      status.textContent = message;
+      hide("consent-review", true);
+      match.checked = false;
+      status.tabIndex = -1;
+      status.focus();
+    }
+    try {
+      var session = await request("/v1/account/web/session", { authenticated: true });
+      csrfToken = session.csrf_token;
+      var grant = await request(path, { authenticated: true });
+      if (grant.status !== "pending") {
+        finish(grant.status === "denied" ? CODE_MESSAGES.grant_denied : CODE_MESSAGES.grant_already_decided);
+        return;
+      }
+      if (!Object.hasOwn(DEVICE_NAMES, grant.role)) throw new Error("无法识别设备类型，请回到应用重新发起登录。");
+      put("consent-account", session.login);
+      put("consent-role", deviceType(grant.role));
+      put("consent-device", grant.label || "未命名设备");
+      put("consent-code", code);
+      hide("consent-review", false);
+      status.textContent = "请核对以下登录请求。";
+    } catch (err) {
+      finish(err.message || "无法读取授权请求，请稍后重试。");
+      return;
+    }
+    match.addEventListener("change", function () { approve.disabled = !match.checked; });
+    async function decide(decision) {
+      if (deny.disabled || (decision === "approve" && !match.checked)) return;
+      approve.disabled = deny.disabled = match.disabled = true;
+      try {
+        await request(path, { method: "POST", json: { decision: decision }, write: true, authenticated: true });
+        window.history.replaceState(null, "", "/authorize");
+        finish(decision === "approve" ? "已允许登录。请返回应用完成登录。" : "已拒绝登录。你可以关闭此页面。");
+      } catch (err) {
+        status.textContent = err.message || "无法提交授权决定，请重试。";
+      } finally {
+        deny.disabled = match.disabled = false;
+        approve.disabled = !match.checked;
+      }
+    }
+    approve.addEventListener("click", function () { decide("approve"); });
+    deny.addEventListener("click", function () { decide("deny"); });
+  }
+
   function boot() {
     var loginForm = byId("account-login-form");
     if (loginForm) {
+      if (location.pathname === "/authorize") {
+        put("account-login-title", "登录后授权设备");
+        put("account-login-intro-copy", "浏览器登录不会直接授权。登录后，你需要核对应用显示的代码并确认。");
+      }
       if (window.location.protocol === "http:") {
         byId("http-origin").textContent = window.location.origin;
         byId("http-notice").hidden = false;
@@ -421,8 +553,24 @@
         window.onpagehide = resetBinding;
       }
       logoutButton.addEventListener("click", logout);
-      byId("account-create-form").addEventListener("submit", createAccount);
+      if (byId("account-create-form")) byId("account-create-form").addEventListener("submit", createAccount);
       bootAccount();
+    }
+    if (byId("consent-status")) bootConsent();
+    if (byId("revoke-dialog")) {
+      var filters = document.querySelector(".device-filters");
+      filters.addEventListener("change", renderInstallations);
+      byId("device-reset-filter").addEventListener("click", function () {
+        var all = filters.querySelector('[value="all"]');
+        all.checked = true;
+        renderInstallations();
+        all.focus();
+      });
+      byId("revoke-confirm").addEventListener("click", revokeDevice);
+      byId("revoke-dialog").addEventListener("cancel", function (event) {
+        if (byId("revoke-confirm").disabled) event.preventDefault();
+      });
+      byId("revoke-dialog").addEventListener("close", function () { selectedDevice = null; });
     }
   }
 

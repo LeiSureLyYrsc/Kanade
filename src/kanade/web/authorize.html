@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Kanade · 设备授权</title>
+<link rel="stylesheet" href="/web/admin.css">
+<link rel="stylesheet" href="/web/account.css">
+<script src="/web/account.js" defer></script>
+</head>
+<body class="account-body">
+<main class="consent-main">
+  <a class="account-brand" href="/"><span class="brand-mark" aria-hidden="true">奏</span><span><strong>Kanade</strong><small>设备授权</small></span></a>
+  <section class="account-panel consent-panel" aria-labelledby="consent-title">
+    <span class="eyebrow">DEVICE / AUTHORIZATION</span>
+    <h1 id="consent-title">授权设备登录<span class="hero-period">.</span></h1>
+    <p id="consent-status" role="status">正在读取设备请求…</p>
+    <div id="consent-review" hidden>
+      <p>只有你亲自在应用中发起登录，且下方代码与应用显示的一致时，才允许登录。</p>
+      <dl class="consent-facts">
+        <div><dt>当前账户</dt><dd id="consent-account"></dd></div>
+        <div><dt>设备名称</dt><dd id="consent-device"></dd></div>
+        <div><dt>设备类型</dt><dd id="consent-role"></dd></div>
+        <div class="consent-compare"><dt>核对代码</dt><dd><code id="consent-code"></code></dd></div>
+      </dl>
+      <label class="check consent-check"><input id="consent-match" type="checkbox"> 我确认应用显示的是同一代码</label>
+      <div class="portal-actions">
+        <button id="consent-deny" class="btn btn-secondary" type="button">拒绝</button>
+        <button id="consent-approve" class="btn btn-primary" type="button" disabled>允许登录</button>
+      </div>
+    </div>
+    <a class="rail-link" href="/">← 返回账户概览</a>
+  </section>
+</main>
+</body>
+</html>

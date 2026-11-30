@@ -6,9 +6,10 @@
 <meta name="referrer" content="no-referrer">
 <title>Kanade · ICE 管理</title>
 <link rel="stylesheet" href="/web/admin.css">
+<link rel="stylesheet" href="/web/account.css">
 <script src="/web/admin.js" defer></script>
 </head>
-<body>
+<body class="ice-body">
 <a class="skip-link" href="#main">跳到主要内容</a>
 
 <header class="topbar">
@@ -17,7 +18,7 @@
       <span class="brand-mark" aria-hidden="true">奏</span>
       <div class="brand-text">
         <h1>Kanade <span class="brand-dim">ICE 管理</span></h1>
-        <p class="brand-sub">STUN / TURN 服务配置 · 仅配置面，不代替设备领证</p>
+        <p class="brand-sub">管理员门户 · 连接与中继</p>
       </div>
     </div>
     <div class="topbar-actions">
@@ -29,56 +30,60 @@
 </header>
 
 <main id="main" class="layout">
+  <nav class="ice-nav" aria-label="管理员导航"><a class="rail-link" href="/admin">管理概览</a><a class="rail-link" href="/admin/accounts">用户管理</a><a class="rail-link rail-link-active" href="/admin/ice" aria-current="page">ICE 管理</a></nav>
 
   <div id="banner" class="banner" role="alert" hidden></div>
 
   <!-- ===================== 服务策略 ===================== -->
   <section class="card" aria-labelledby="svc-h">
     <div class="card-head">
-      <h2 id="svc-h">服务策略</h2>
+      <h2 id="svc-h">STUN 与 TURN 策略</h2>
       <span id="svc-status" class="badge badge-muted">载入中…</span>
     </div>
 
     <form id="svc-form" class="form-grid" autocomplete="off">
       <div class="field">
-        <label for="svc-provider">默认提供者</label>
-        <select id="svc-provider" name="provider">
-          <option value="cloudflare">Cloudflare Realtime TURN</option>
-          <option value="coturn">自有 coturn（HMAC 签名）</option>
-        </select>
-        <p class="hint">决定由谁签发 Relay 凭证；升级部署不会因切换版本而改动此项。</p>
-      </div>
-
-      <div class="field">
-        <span class="label" id="svc-toggles-label">独立开关</span>
+        <span class="label" id="svc-toggles-label">连接方式</span>
         <div class="checks" role="group" aria-labelledby="svc-toggles-label">
           <label class="check">
             <input type="checkbox" id="svc-stun" name="stun_enabled">
-            <span>启用 STUN <em>（独立设置，不受 Relay 开关影响）</em></span>
+            <span>启用 STUN <em>· 帮助设备尝试直连</em></span>
           </label>
           <label class="check">
             <input type="checkbox" id="svc-relay" name="relay_enabled">
-            <span><strong>允许此服务使用 TURN Relay</strong></span>
+            <span>启用 TURN 中继 <em>· 设备无法直连时可走中继</em></span>
           </label>
         </div>
       </div>
 
       <div class="field">
+        <label for="svc-provider">TURN 中继提供者</label>
+        <select id="svc-provider" name="provider">
+          <option value="cloudflare">Cloudflare Realtime TURN</option>
+          <option value="coturn">自建 coturn</option>
+        </select>
+        <p class="hint">自建 coturn 的凭证引用配置在下方的 TURN 节点中。</p>
+      </div>
+
+      <details id="svc-cloudflare" class="ice-advanced">
+        <summary>Cloudflare 凭证引用</summary>
+      <div class="field">
         <label for="svc-ref">Cloudflare 凭证引用名</label>
         <input type="text" id="svc-ref" name="credential_ref" maxlength="48"
                placeholder="例如 TURN_KEY_MAIN" spellcheck="false">
-        <p class="hint">只填服务端密钥库中的<em>引用名</em>（1–48 位大写字母、数字、下划线），不是 key ID 或 bearer；浏览器没有粘贴明文的位置。</p>
+        <p class="hint">填写服务端密钥库中的引用名（大写字母、数字或下划线），不要填密钥。</p>
       </div>
 
       <div class="field">
         <label for="svc-keyver">引用版本（轮换用）</label>
         <input type="number" id="svc-keyver" name="key_version" min="1" max="1000000" step="1">
-        <p class="hint">换钥时递增版本。开启 Relay 要求该「引用名 + 版本」已部署到服务端密钥库，否则会保存失败；在途签发检测到修订号变化会丢弃结果。</p>
+        <p class="hint">启用 Cloudflare TURN 前，先在服务端部署对应的引用和版本。</p>
       </div>
+      </details>
 
       <div class="form-foot">
         <span id="svc-revision" class="muted"></span>
-        <button type="submit" class="btn btn-primary">保存策略</button>
+        <button id="svc-save" type="submit" class="btn btn-primary" disabled>保存策略</button>
       </div>
     </form>
 
@@ -94,7 +99,7 @@
   <section class="card" aria-labelledby="nodes-h">
     <div class="card-head">
       <h2 id="nodes-h">STUN / TURN 节点</h2>
-      <button id="node-new" type="button" class="btn btn-secondary">新增节点</button>
+      <button id="node-new" type="button" class="btn btn-secondary" disabled>新增节点</button>
     </div>
 
     <div id="nodes-empty" class="empty" hidden>
@@ -138,7 +143,7 @@
           <label for="node-urls">URL 列表（每行一个）</label>
           <textarea id="node-urls" rows="3" maxlength="2048" spellcheck="false"
                     placeholder="stun:stun.example.com:3478"></textarea>
-          <p class="hint">按行填写，每行一个。STUN 行只允许 <code>stun:</code>/<code>stuns:</code>，TURN 行只允许 <code>turn:</code>/<code>turns:</code>，防止夹带绕过 Relay 开关。</p>
+          <p class="hint">STUN 使用 <code>stun:</code> 或 <code>stuns:</code>；TURN 使用 <code>turn:</code> 或 <code>turns:</code>。</p>
         </div>
 
         <div class="field-row">
@@ -160,6 +165,7 @@
           </label>
         </div>
 
+        <div id="node-turn-fields" hidden>
         <div class="field-row">
           <div class="field">
             <label for="node-realm">Realm</label>
@@ -177,6 +183,7 @@
           <input type="number" id="node-keyver" min="1" max="1000000" step="1">
         </div>
 
+        </div>
         <div class="form-foot">
           <button type="button" id="node-cancel" class="btn btn-ghost">取消</button>
           <button type="submit" class="btn btn-primary">保存节点</button>
@@ -191,15 +198,15 @@
 
     <h3>入口分工</h3>
     <ul>
-      <li>管理员和所有者从账户首页进入「ICE 管理」，在这里配置 STUN / TURN。</li>
-      <li>主机用户去 Kanade 伴随程序处理云端配对申请；伴随程序只做登录和批准配对，不管 ICE。</li>
+      <li>管理员和所有者从账户首页进入「管理员门户 → ICE 管理」，在这里配置 STUN / TURN。</li>
+      <li>主机用户在 Sunshine WebUI 中处理云端配对申请。登录 Kanade 时，从 Sunshine WebUI 发起登录，再在浏览器中核对代码并授权。</li>
       <li>首次原生 PIN 仍在 Foundation 面板输入；Foundation 的 <code>stun_servers</code> 只用于它自己的 NAT 探测，不会配置 Kanade。</li>
     </ul>
 
     <h3>Relay 与费用</h3>
     <ul>
       <li>关闭 Relay 是<strong>立即停发新的 TURN 凭证</strong>，不是即时收回：已发出且仍在有效期内的凭证可继续用到过期，界面不会显示「现有中继已断开」。</li>
-      <li>Cloudflare Realtime TURN 按中继出站流量计费，约 <strong>US$0.05/GB</strong>；关停新签发不是账单硬封顶，上线前请确认账户条款、费用负责人和告警阈值。</li>
+      <li>Cloudflare Realtime TURN 按中继出站流量计费。停止签发新凭证不会立即停止已有中继的流量或计费，请查看服务商的计费说明并设置用量告警。</li>
       <li>只填一个 STUN 地址不等于 TURN 已配置；Cloudflare token 不能当作 coturn 的 HMAC 密钥。</li>
     </ul>
 

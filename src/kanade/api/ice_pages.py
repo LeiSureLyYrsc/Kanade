@@ -30,7 +30,10 @@ _PUBLIC_ASSETS = frozenset(
 )
 
 #: HTML shells served only after their route's authorization decision.
-_PAGE_SHELLS = frozenset({"admin.html", "account.html", "account-login.html"})
+_PAGE_SHELLS = frozenset({
+    "admin.html", "admin-home.html", "admin-accounts.html", "account.html",
+    "account-login.html", "devices.html", "authorize.html",
+})
 
 _CSP = (
     "default-src 'self'; "
@@ -47,7 +50,7 @@ _CSP = (
 
 
 def _security_headers() -> dict[str, str]:
-    return {"Content-Security-Policy": _CSP, "Cache-Control": "no-store"}
+    return {"Content-Security-Policy": _CSP, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
 def _not_found() -> HTTPException:
@@ -81,14 +84,16 @@ def _page_shell(name: str) -> FileResponse:
 
 
 @router.get("/", include_in_schema=False)
-def root(request: Request, db: Annotated[Session, Depends(get_db)]) -> Response:
+@router.get("/devices", include_in_schema=False)
+@router.get("/authorize", include_in_schema=False)
+def account_page(request: Request, db: Annotated[Session, Depends(get_db)]) -> Response:
     try:
         admin_web_auth.get_web_account(request, db)
     except HTTPException as exc:
         if exc.status_code != 401:
             raise
         return _page_shell("account-login.html")
-    return _page_shell("account.html")
+    return _page_shell({"/devices": "devices.html", "/authorize": "authorize.html"}.get(request.url.path, "account.html"))
 
 
 @router.get("/login", include_in_schema=False)
@@ -99,6 +104,8 @@ def legacy_entry() -> Response:
 
 
 @router.get("/admin/ice", include_in_schema=False)
+@router.get("/admin/accounts", include_in_schema=False)
+@router.get("/admin", include_in_schema=False)
 def admin_console(request: Request, db: Annotated[Session, Depends(get_db)]) -> Response:
     try:
         get_web_admin(request, db)
@@ -106,7 +113,7 @@ def admin_console(request: Request, db: Annotated[Session, Depends(get_db)]) -> 
         if exc.status_code != 401:
             raise
         return RedirectResponse("/", status_code=status.HTTP_303_SEE_OTHER)
-    return _page_shell("admin.html")
+    return _page_shell({"/admin/ice": "admin.html", "/admin/accounts": "admin-accounts.html", "/admin": "admin-home.html"}[request.url.path])
 
 
 @router.get("/web/{name}", include_in_schema=False)

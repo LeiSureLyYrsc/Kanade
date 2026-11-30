@@ -1,6 +1,6 @@
 from alembic import context
 
-from kanade.persistence import host_bindings, identity, pairing, sessions  # register mapped tables
+from kanade.persistence import device_grants, host_bindings, identity, pairing, sessions  # register mapped tables
 from kanade.persistence.db import Base, engine
 from kanade.settings import settings
 

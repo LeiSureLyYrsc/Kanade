@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Kanade · 设备管理</title>
+<link rel="stylesheet" href="/web/admin.css">
+<link rel="stylesheet" href="/web/account.css">
+<script src="/web/account.js" defer></script>
+</head>
+<body class="account-body">
+<a class="skip-link" href="#account-main">跳到主要内容</a>
+<header class="account-topbar">
+  <a class="account-brand" href="/"><span class="brand-mark" aria-hidden="true">奏</span><span><strong>Kanade</strong><small>个人连接空间</small></span></a>
+  <div class="account-top-actions"><span id="account-session-status" class="session-chip" role="status">正在验证账户…</span><button id="account-logout" class="btn btn-ghost" type="button" disabled>退出登录</button></div>
+</header>
+<div class="account-frame">
+  <nav class="account-rail" aria-label="账户导航">
+    <span class="rail-label">个人空间</span>
+    <a class="rail-link" href="/">账户概览</a>
+    <a class="rail-link rail-link-active" href="/devices" aria-current="page">设备管理</a>
+    <a class="rail-link" id="rail-admin-link" href="/admin" hidden>↗ 管理员门户</a>
+  </nav>
+  <main id="account-main" class="account-main">
+    <section class="account-hero" aria-labelledby="account-title">
+      <div class="hero-copy"><span class="eyebrow">YOUR KANADE / DEVICES</span><h1 id="account-title">设备管理<span class="hero-period">.</span></h1><p>查看和撤销当前账户的设备授权。设备出现在列表中，不代表它正在连接。</p></div>
+    </section>
+    <div id="account-banner" class="banner" role="alert" hidden></div>
+    <p id="device-feedback" class="device-feedback" role="status" hidden></p>
+    <section id="account-installations" class="account-panel" aria-labelledby="installations-title">
+      <div class="panel-heading"><div><span class="eyebrow">AUTHORIZED / DEVICES</span><h2 id="installations-title">已授权设备</h2></div><span id="installations-count" class="count-label" role="status">读取中…</span></div>
+      <fieldset class="device-filters" disabled>
+        <legend class="visually-hidden">按设备类型筛选</legend>
+        <label><input type="radio" name="device-filter" value="all" checked><span>全部</span></label>
+        <label><input type="radio" name="device-filter" value="client"><span>Moonlight 客户端</span></label>
+        <label><input type="radio" name="device-filter" value="host"><span>Sunshine 服务端</span></label>
+      </fieldset>
+      <div id="installations-list" class="installation-list" aria-busy="true"></div>
+      <div id="installations-empty" class="account-empty" hidden>
+        <span class="empty-orbit" aria-hidden="true">⌘</span><h3 id="empty-title">还没有已授权设备</h3><p id="empty-description">在 Moonlight 或 Sunshine 中发起 Kanade 登录，然后在浏览器中核对代码并授权。</p>
+        <button id="device-reset-filter" class="btn btn-secondary" type="button" hidden>显示全部设备</button>
+      </div>
+    </section>
+    <dialog id="revoke-dialog" class="portal-dialog" aria-labelledby="revoke-title" aria-describedby="revoke-description">
+      <form method="dialog">
+        <span class="eyebrow">DEVICE / REMOVE</span><h2 id="revoke-title">移除设备？</h2>
+        <p><strong id="revoke-device"></strong></p>
+        <p id="revoke-description">此设备的 Kanade 凭据将被撤销。再次使用 Kanade 时，它需要重新登录和授权。</p>
+        <p id="revoke-error" class="banner" role="alert" hidden></p>
+        <div class="portal-actions"><button id="revoke-cancel" class="btn btn-secondary" autofocus>取消</button><button id="revoke-confirm" class="btn btn-danger" type="button">移除设备</button></div>
+      </form>
+    </dialog>
+  </main>
+</div>
+</body>
+</html>

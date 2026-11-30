@@ -23,18 +23,16 @@
 </header>
 
 <div class="account-frame">
-  <aside class="account-rail" aria-label="账户导航">
+  <nav class="account-rail" aria-label="账户导航">
     <span class="rail-label">空间</span>
-    <a class="rail-link rail-link-active" href="#account-overview" aria-current="page"><span aria-hidden="true">◉</span> 账户概览</a>
-    <a class="rail-link" href="#account-installations"><span aria-hidden="true">⌘</span> 我的设备</a>
-    <a class="rail-link" href="#host-binding">绑定主机</a>
-    <a class="rail-link" id="rail-accounts-link" href="#account-management" hidden><span aria-hidden="true">＋</span> 账户管理</a>
-    <a class="rail-link" id="rail-admin-link" href="/admin/ice" hidden><span aria-hidden="true">↗</span> ICE 管理</a>
+    <a class="rail-link rail-link-active" href="/" aria-current="page">账户概览</a>
+    <a class="rail-link" href="/devices">设备管理</a>
+    <a class="rail-link" id="rail-admin-link" href="/admin" hidden>↗ 管理员门户</a>
     <div class="rail-note">
       <span class="rail-note-dot" aria-hidden="true"></span>
       <p>此空间只展示当前账户自己的设备。</p>
     </div>
-  </aside>
+  </nav>
 
   <main id="account-main" class="account-main">
     <section id="account-overview" class="account-hero" aria-labelledby="account-title">
@@ -56,25 +54,11 @@
     <div id="account-banner" class="banner" role="alert" hidden></div>
     <p id="http-account-note" class="http-notice" hidden>当前连接使用 HTTP，网络传输未加密。</p>
 
-    <section id="account-installations" class="account-panel" aria-labelledby="installations-title">
-      <div class="panel-heading">
-        <div>
-          <span class="eyebrow">REGISTERED / DEVICES</span>
-          <h2 id="installations-title">我的设备</h2>
-        </div>
-        <span id="installations-count" class="count-label">读取中…</span>
-      </div>
-      <p class="panel-intro">这里只列出与你的账户关联的 Kanade 安装。设备登记不代表连接正在进行。</p>
-      <div id="installations-list" class="installation-list" aria-live="polite" aria-busy="true"></div>
-      <div id="installations-empty" class="account-empty" hidden>
-        <span class="empty-orbit" aria-hidden="true">⌘</span>
-        <h3>还没有登记的设备</h3>
-        <p>设备会在通过 Kanade 的设备登录或登记流程后显示在这里。</p>
-      </div>
-    </section>
+    <a class="account-panel portal-tile" href="/devices"><span class="eyebrow">01 / DEVICE ACCESS</span><h2>设备管理 <span aria-hidden="true">↗</span></h2><p>查看哪些 Moonlight 客户端和 Sunshine 服务端已获授权，也可以移除不再使用的设备。</p></a>
 
     <section id="host-binding" class="account-panel" aria-labelledby="host-binding-title" hidden>
-      <div class="panel-heading"><h2 id="host-binding-title">绑定 Sunshine 主机</h2></div>
+      <div class="panel-heading"><h2 id="host-binding-title">旧版 Sunshine 手动绑定</h2></div>
+      <p>新版 Sunshine 请从应用内发起登录，并在浏览器中核对代码后授权。</p>
       <p>只粘贴你亲自从原来的 Sunshine 主机 WebUI 复制的 Ed25519 公钥。不要使用陌生人发来的公钥，也不要粘贴私钥。</p>
       <p id="binding-message" role="status"></p>
       <form id="binding-form" autocomplete="off">
@@ -95,45 +79,6 @@
         <p>有效期至 <time id="binding-expiry"></time></p>
         <button id="binding-copy" class="btn btn-secondary" type="button">复制或选中代码</button>
       </div>
-    </section>
-
-    <section id="account-management" class="account-panel management-panel" aria-labelledby="management-title" hidden>
-      <div class="panel-heading">
-        <div>
-          <span class="eyebrow">ACCESS / TEAM</span>
-          <h2 id="management-title">账户管理</h2>
-        </div>
-        <span class="count-label">管理员工具</span>
-      </div>
-      <p class="panel-intro">为可信任的团队成员创建 Kanade 账户。密码只用于本次提交，不会保存在此页面。</p>
-      <form id="account-create-form" class="account-create-form" autocomplete="off">
-        <div class="field">
-          <label for="new-account-login">新账户名称</label>
-          <input type="text" id="new-account-login" name="login" required maxlength="320"
-                 autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
-        </div>
-        <div class="field">
-          <label for="new-account-password">初始密码</label>
-          <input type="password" id="new-account-password" name="password" required maxlength="1024"
-                 autocomplete="new-password">
-        </div>
-        <div class="field" id="new-account-role-field">
-          <label for="new-account-role">账户角色</label>
-          <select id="new-account-role" name="role">
-            <option value="user">用户</option>
-            <option value="admin" id="new-account-admin-option" hidden>管理员</option>
-          </select>
-        </div>
-        <button id="account-create-submit" type="submit" class="btn btn-primary">创建账户 <span aria-hidden="true">＋</span></button>
-      </form>
-      <div class="accounts-table-wrap">
-        <table class="accounts-table">
-          <caption class="visually-hidden">Kanade 账户列表</caption>
-          <thead><tr><th scope="col">账户</th><th scope="col">角色</th></tr></thead>
-          <tbody id="accounts-body"><tr><td colspan="2" class="table-loading">正在读取账户…</td></tr></tbody>
-        </table>
-      </div>
-      <p id="owner-admin-note" class="owner-note" hidden>只有 Owner 可以创建管理员。管理员可以创建普通用户。</p>
     </section>
 
     <section class="account-boundary" aria-labelledby="boundary-title">
