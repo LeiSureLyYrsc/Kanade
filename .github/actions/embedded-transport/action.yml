@@ -18,6 +18,13 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Provision the UCRT64 cgo compiler when the consumer has none
+      if: inputs.cc == ''
+      uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2
+      with:
+        msystem: UCRT64
+        update: false
+        install: mingw-w64-ucrt-x86_64-gcc
     - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
       with:
         go-version: '1.26.11'
@@ -36,6 +43,7 @@ runs:
         if ($env:KT_REV -cnotmatch '^[a-f0-9]{40}$') { throw 'An immutable Kanade revision is required' }
         if ($env:KT_ACTION_REF -and $env:KT_ACTION_REF -ne $env:KT_REV) { throw 'Action revision mismatch' }
         if (!$env:KT_ACTION_REF -and (Test-Path "$root/.git") -and (git -C $root rev-parse HEAD) -ne $env:KT_REV) { throw 'Local checkout mismatch' }
+        if (!$env:KT_CC) { $env:KT_CC = "$env:RUNNER_TEMP/msys64/ucrt64/bin/gcc.exe" }
         & "$root/scripts/ci/build-embedded-transport.ps1" -Abi $env:KT_ABI -Revision $env:KT_REV -CC $env:KT_CC -Destination "$env:RUNNER_TEMP/kanade-embedded-$env:KT_ABI" -PeerSmoke:($env:KT_PEER -eq 'true')
         "KANADE_TRANSPORT_DIR=$env:RUNNER_TEMP/kanade-embedded-$env:KT_ABI" >> $env:GITHUB_ENV
         "KANADE_TRANSPORT_REVISION=$env:KT_REV" >> $env:GITHUB_ENV

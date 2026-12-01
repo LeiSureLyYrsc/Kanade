@@ -33,8 +33,10 @@ jobs:
           GOFLAGS: '-mod=readonly -tags=kanade_transport'
           GOTOOLCHAIN: local
           CGO_ENABLED: '1'
-          CC: 'C:\msys64\ucrt64\bin\gcc.exe'
-        run: go test -count=1 -timeout=4m ./...
+        run: |
+          $env:PATH = "$env:RUNNER_TEMP\msys64\ucrt64\bin;$env:PATH"
+          $env:CC = "$env:RUNNER_TEMP\msys64\ucrt64\bin\gcc.exe"
+          go test -count=1 -timeout=4m ./...
       - uses: actions/upload-artifact@v4
         with:
           name: kanade-transport-${{ matrix.abi }}-windows-x64-${{ github.sha }}
