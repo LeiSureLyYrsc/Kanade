@@ -1,0 +1,41 @@
+name: Build embedded Kanade transport
+description: Build the transport from this pinned public Kanade revision on Windows x64
+inputs:
+  abi:
+    description: msvc (in-process DLL) or mingw (static archive)
+    required: true
+  revision:
+    description: Exact Kanade SHA used in uses (or local checked-out HEAD)
+    required: true
+  cc:
+    description: UCRT64 C compiler, or empty for the hosted runner installation
+    required: false
+    default: ''
+  peer-smoke:
+    description: Exercise the native ABI between two isolated test instances
+    default: 'false'
+    required: false
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      with:
+        go-version: '1.26.11'
+        cache: false
+    - name: Build and exercise the embedded C ABI
+      shell: pwsh
+      env:
+        KT_ABI: ${{ inputs.abi }}
+        KT_REV: ${{ inputs.revision }}
+        KT_ACTION_REF: ${{ github.action_ref }}
+        KT_CC: ${{ inputs.cc }}
+        KT_PEER: ${{ inputs.peer-smoke }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $root = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_ACTION_PATH '../../..'))
+        if ($env:KT_REV -cnotmatch '^[a-f0-9]{40}$') { throw 'An immutable Kanade revision is required' }
+        if ($env:KT_ACTION_REF -and $env:KT_ACTION_REF -ne $env:KT_REV) { throw 'Action revision mismatch' }
+        if (!$env:KT_ACTION_REF -and (Test-Path "$root/.git") -and (git -C $root rev-parse HEAD) -ne $env:KT_REV) { throw 'Local checkout mismatch' }
+        & "$root/scripts/ci/build-embedded-transport.ps1" -Abi $env:KT_ABI -Revision $env:KT_REV -CC $env:KT_CC -Destination "$env:RUNNER_TEMP/kanade-embedded-$env:KT_ABI" -PeerSmoke:($env:KT_PEER -eq 'true')
+        "KANADE_TRANSPORT_DIR=$env:RUNNER_TEMP/kanade-embedded-$env:KT_ABI" >> $env:GITHUB_ENV
+        "KANADE_TRANSPORT_REVISION=$env:KT_REV" >> $env:GITHUB_ENV

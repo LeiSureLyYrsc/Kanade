@@ -134,3 +134,55 @@ phase machine, including "no forwarding before authorize".
    `cmd/kanade-sidecar` change.
 6. **`tests/test_windows_sidecar_process.py` currently fails to import**
    (`IndentationError`), in the parent-side lane. Not touched here.
+# Embedded C ABI (Windows)
+
+`cmd/kanade-embedded` exposes ABI 1 via [`embed/kanade_transport.h`](embed/kanade_transport.h).
+It uses the same Runner, strict JSON protocol and `windows && kanade_transport`
+engine as the sidecar. Control stays in memory: no helper process, named pipe,
+DACL or extra localhost control socket. The QUIC and fixed GameStream sockets
+remain part of the real data path. The embedded entry point requires cgo and the
+reviewed engine tag; there is no untagged embedded fallback.
+
+With the Windows cgo toolchain configured, build from this directory:
+
+```powershell
+go build -mod=readonly -tags=kanade_transport -buildmode=c-archive -o kanade_transport.a ./cmd/kanade-embedded
+go build -mod=readonly -tags=kanade_transport -buildmode=c-shared -o kanade_transport.dll ./cmd/kanade-embedded
+```
+
+Use the stable header above, **not** the generated cgo header, and link exactly
+one copy per application process. For MSVC use the DLL with the corresponding
+MSVC import library. Keep the runtime loaded for the lifetime of the process;
+`close` stops a session, not the Go runtime.
+
+- Check `kanade_transport_abi() == 1`. `open()` returns zero on failure or if a
+  handle is already owned. Even a terminal handle stays owned until `close`.
+- `send` copies a single raw JSON payload (1–8192 bytes, no framing or NUL).
+  `0` means enqueued, not validated or acted upon. `-3` means the bounded input
+  queue is full; `-2` means invalid buffer/length. A schema violation is terminal.
+- `poll` copies one raw event and returns its length, without NUL termination;
+  `0` means no event. Use an 8192-byte buffer; if the next event does not fit,
+  `-2` leaves it queued. `-1` means terminal or stale, including after `ready`;
+  terminal status takes priority over queued events after teardown. Stop treating
+  the relay as active on any terminal status. No buffers are retained by the ABI.
+- Send `start`; await `prepared` and `channel`. Use the real controller to
+  complete activation on the authenticated exporter before sending `authorize`.
+  Wait for `ready` before exposing the local endpoint. Send `renew` only for
+  valid extensions and keep polling until shutdown. `authorize` and `renew`
+  carry absolute Windows `GetTickCount64` deadlines as in the sidecar protocol.
+- `close` cancels the run, waits for its workers and sockets, then releases the
+  slot. It is safe to call multiple times; a stale handle cannot affect a newer
+  session. Calls may be concurrent, but adapters must serialize protocol stages.
+
+### Native smoke fixture
+
+Link `embed/smoke/peer.c` with the same ABI artifact and native link settings as
+the adapter. On an isolated Windows test machine with the fixed GameStream
+ports free, run `python embed/smoke/run.py path/to/peer.exe`. The Python fixture
+starts two native consumers using public test keys, compares their authenticated
+exporters, checks authorization ordering, stop and expiry after readiness,
+checks port release, and repeats with fresh handles on the same processes and
+port pair. Its stdin/stdout command driver is test-only and not part of the
+embedded control path. Same-machine smoke does not test TCP/UDP relay payloads:
+the production client listeners and the host's local application use the same
+fixed loopback ports, so a payload test needs separate network stacks.

@@ -4,11 +4,9 @@ package engine
 
 import (
 	"sync"
-	"time"
-)
 
-// closeGrace bounds how long Close and a failed Ready wait for relay goroutines.
-const closeGrace = 3 * time.Second
+	"github.com/LeiSureLyYrsc/Kanade/agents/windows/transport/internal/session"
+)
 
 // Close tears down the run. It is idempotent and order tolerant: it may be called
 // before Preflight, between Preflight and Start, while a handshake is running or
@@ -19,24 +17,35 @@ const closeGrace = 3 * time.Second
 func (e *engine) Close() error {
 	e.mu.Lock()
 	if e.closed {
+		done := e.closedDone
 		e.mu.Unlock()
+		<-done
 		return nil
 	}
+	if e.closedDone == nil {
+		e.closedDone = make(chan struct{})
+	}
+	defer close(e.closedDone)
 	e.closed = true
 	conn := e.conn
 	transport := e.transport
 	pinned := e.pinned
 	group := e.group
 	cancel := e.cancel
+	startCancel := e.startCancel
 	e.conn = nil
 	e.transport = nil
 	e.pinned = nil
 	e.group = nil
 	e.cancel = nil
+	e.startCancel = nil
 	e.errCh = nil
 	e.runCtx = nil
 	e.mu.Unlock()
 
+	if startCancel != nil {
+		startCancel()
+	}
 	if cancel != nil {
 		cancel(ErrClosed)
 	}
@@ -55,12 +64,17 @@ func (e *engine) Close() error {
 		_ = group.Close()
 	}
 
-	// Wait for the workers, but never block process exit indefinitely.
+	// Closing the connection and group wakes network I/O. First join the
+	// operations that can start workers, then join the workers themselves.
+	e.ops.Wait()
 	e.awaitWorkers()
 
 	// Best-effort hygiene: drop the derived private key material.
 	e.mu.Lock()
 	id := e.id
+	e.id = nil
+	e.policy = session.Policy{}
+	clear(e.exporter[:])
 	e.mu.Unlock()
 	if id != nil {
 		for i := range id.priv {
@@ -70,17 +84,9 @@ func (e *engine) Close() error {
 	return nil
 }
 
-// awaitWorkers waits for relay goroutines to stop, but never indefinitely.
+// awaitWorkers requires the caller to have stopped new root workers.
 func (e *engine) awaitWorkers() {
-	done := make(chan struct{})
-	go func() {
-		e.wg.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(closeGrace):
-	}
+	e.wg.Wait()
 }
 
 // workers exposes the wait group to package tests.

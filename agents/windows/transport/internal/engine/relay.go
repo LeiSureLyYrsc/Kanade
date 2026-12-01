@@ -110,7 +110,9 @@ func (e *engine) Serve() error {
 	cfg := e.policy.Config
 	ctx := e.runCtx
 	errCh := e.errCh
+	e.ops.Add(1)
 	e.mu.Unlock()
+	defer e.ops.Done()
 
 	if gate == nil || !gate.Active() {
 		return ErrNotAuthorized
@@ -221,6 +223,19 @@ func (e *engine) relayLocalToPeer(ctx context.Context, conn *quic.Conn, local ne
 // (FIN) rather than a reset, so the peer sees a half-close and can still write
 // back; a peer EOF becomes a TCP CloseWrite on the local socket.
 func (e *engine) pumpTCP(ctx context.Context, local net.Conn, stream *quic.Stream, gate *session.Gate) {
+	// Closing QUIC does not wake a TCP read on an idle local application.
+	wakeDone := make(chan struct{})
+	stopWake := context.AfterFunc(ctx, func() {
+		_ = local.Close()
+		stream.CancelRead(1)
+		stream.CancelWrite(1)
+		close(wakeDone)
+	})
+	defer func() {
+		if !stopWake() {
+			<-wakeDone
+		}
+	}()
 	var wg sync.WaitGroup
 	wg.Add(2)
 

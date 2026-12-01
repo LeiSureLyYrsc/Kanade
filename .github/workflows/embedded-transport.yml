@@ -1,0 +1,48 @@
+name: Embedded Windows transport ABI
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'agents/windows/transport/**'
+      - '.github/actions/embedded-transport/**'
+      - '.github/workflows/embedded-transport.yml'
+      - 'scripts/ci/*embedded*'
+permissions:
+  contents: read
+jobs:
+  consumer:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [msvc, mingw]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/embedded-transport
+        with:
+          abi: ${{ matrix.abi }}
+          revision: ${{ github.sha }}
+          peer-smoke: 'true'
+      - name: Go transport and in-process lifecycle regressions
+        working-directory: agents/windows/transport
+        env:
+          GOFLAGS: '-mod=readonly -tags=kanade_transport'
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+          CC: 'C:\msys64\ucrt64\bin\gcc.exe'
+        run: go test -count=1 -timeout=4m ./...
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kanade-transport-${{ matrix.abi }}-windows-x64-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/kanade-embedded-${{ matrix.abi }}/kanade_transport.h
+            ${{ runner.temp }}/kanade-embedded-${{ matrix.abi }}/*.a
+            ${{ runner.temp }}/kanade-embedded-${{ matrix.abi }}/*.lib
+            ${{ runner.temp }}/kanade-embedded-${{ matrix.abi }}/*.dll
+            ${{ runner.temp }}/kanade-embedded-${{ matrix.abi }}/kanade-transport-build.json
+          if-no-files-found: error
+          retention-days: 7

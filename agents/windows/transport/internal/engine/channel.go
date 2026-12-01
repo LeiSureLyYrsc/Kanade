@@ -19,7 +19,7 @@ import (
 // New is the single entry point the IPC side wires into session.EngineFactory.
 // It performs no I/O: everything that touches a socket or a peer happens in
 // Preflight/Start/Ready/Serve, in that order.
-func New() (session.Engine, error) { return &engine{}, nil }
+func New() (session.Engine, error) { return &engine{closedDone: make(chan struct{})}, nil }
 
 // Factory is the value to assign to app.Service.EngineFactory.
 func Factory() (session.Engine, error) { return New() }
@@ -53,17 +53,20 @@ const quicKeyLen = 32
 
 // engine is the reviewed transport implementation of session.Engine.
 type engine struct {
-	mu        sync.Mutex
-	policy    session.Policy
-	id        *identity
-	pinned    *pinnedPacketConn
-	transport *quic.Transport
-	conn      *quic.Conn
-	group     *groupSockets
-	exporter  [ExporterLen]byte
-	exported  bool
-	ready     bool
-	closed    bool
+	mu          sync.Mutex
+	policy      session.Policy
+	id          *identity
+	pinned      *pinnedPacketConn
+	transport   *quic.Transport
+	conn        *quic.Conn
+	group       *groupSockets
+	exporter    [ExporterLen]byte
+	exported    bool
+	ready       bool
+	closed      bool
+	closedDone  chan struct{}
+	ops         sync.WaitGroup
+	startCancel context.CancelFunc
 
 	// clientPins is the per-selector local UDP source pin of the client role.
 	clientPins clientPins
@@ -126,11 +129,16 @@ func (e *engine) Start() error {
 	}
 	cfg := e.policy.Config
 	id := e.id
+	ctx, cancel := context.WithTimeout(context.Background(), handshakeBudget)
+	e.startCancel = cancel
+	e.ops.Add(1)
 	e.mu.Unlock()
+	defer e.ops.Done()
+	defer cancel()
 
 	// The transport socket is exclusive too, for the same reason as the group.
 	lc := &net.ListenConfig{Control: listenControl()}
-	pc, err := lc.ListenPacket(context.Background(), "udp4", cfg.LocalAddr.String())
+	pc, err := lc.ListenPacket(ctx, "udp4", cfg.LocalAddr.String())
 	if err != nil {
 		return ErrSocket
 	}
@@ -176,7 +184,7 @@ func (e *engine) Start() error {
 	e.transport = transport
 	e.mu.Unlock()
 
-	conn, hsErr := e.handshake(cfg, id, transport, pinned, quicConf)
+	conn, hsErr := e.handshake(ctx, cfg, id, transport, pinned, quicConf)
 	if hsErr != nil {
 		release()
 		e.mu.Lock()
@@ -216,10 +224,7 @@ func releaseTransport(t *quic.Transport, p *pinnedPacketConn) {
 
 // handshake runs Dial or Listen/Accept, then enforces every connection property
 // the activation depends on.
-func (e *engine) handshake(cfg session.Config, id *identity, transport *quic.Transport, pinned *pinnedPacketConn, quicConf *quic.Config) (*quic.Conn, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), handshakeBudget)
-	defer cancel()
-
+func (e *engine) handshake(ctx context.Context, cfg session.Config, id *identity, transport *quic.Transport, pinned *pinnedPacketConn, quicConf *quic.Config) (*quic.Conn, error) {
 	var conn *quic.Conn
 	if cfg.Role == session.RoleHost {
 		ln, err := transport.Listen(id.serverConfig(), quicConf)
@@ -344,7 +349,9 @@ func (e *engine) Ready() error {
 	cfg := e.policy.Config
 	conn := e.conn
 	exporter, exported := e.exporter, e.exported
+	e.ops.Add(1)
 	e.mu.Unlock()
+	defer e.ops.Done()
 
 	if gate == nil || !gate.Active() {
 		return ErrNotAuthorized

@@ -94,5 +94,10 @@ func (p *pinnedPacketConn) SetReadDeadline(t time.Time) error { return p.conn.Se
 // SetWriteDeadline is required by net.PacketConn and forwarded unchanged.
 func (p *pinnedPacketConn) SetWriteDeadline(t time.Time) error { return p.conn.SetWriteDeadline(t) }
 
+// Forward buffer tuning without exposing the raw socket (which would bypass
+// filtering); quic-go otherwise emits a process-global socket tuning warning.
+func (p *pinnedPacketConn) SetReadBuffer(n int) error  { return p.conn.SetReadBuffer(n) }
+func (p *pinnedPacketConn) SetWriteBuffer(n int) error { return p.conn.SetWriteBuffer(n) }
+
 // Drops reports how many datagrams were refused by the filter.
 func (p *pinnedPacketConn) Drops() uint64 { return p.dropped.Load() }

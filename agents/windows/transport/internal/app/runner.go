@@ -73,11 +73,15 @@ type input struct {
 // authorization would bypass activation. The handshake is bounded independently
 // by HandshakeBudget, which carries no lease and opens no mapping.
 type Runner struct {
-	ctl    *Controller
-	clock  session.Clock
-	engine session.Engine
-	exit   ParentExitSignal
-	link   io.Reader
+	ctl         *Controller
+	clock       session.Clock
+	engine      session.Engine
+	exit        ParentExitSignal
+	link        io.Reader
+	receive     func() ([]byte, error)
+	emit        func([]byte) error
+	pumpDone    chan struct{}
+	closeEngine sync.Once
 
 	incoming <-chan input
 	quit     chan struct{}
@@ -90,6 +94,14 @@ type Runner struct {
 // which is how a build without a reviewed transport refuses to run.
 func NewRunner(ctl *Controller, clock session.Clock, engine session.Engine, exit ParentExitSignal, link io.Reader) *Runner {
 	return &Runner{ctl: ctl, clock: clock, engine: engine, exit: exit, link: link}
+}
+
+// NewEmbeddedRunner uses raw payloads rather than an IPC byte stream. Receive
+// must unblock on exit or when stopInput is closed; emit must not block.
+func NewEmbeddedRunner(clock session.Clock, engine session.Engine, exit ParentExitSignal, receive func(<-chan struct{}) ([]byte, error), emit func([]byte) error) *Runner {
+	r := &Runner{clock: clock, engine: engine, exit: exit, emit: emit}
+	r.receive = func() ([]byte, error) { return receive(r.quit) }
+	return r
 }
 
 // State returns the session state, or nil before `start` was accepted.
@@ -185,6 +197,9 @@ func (r *Runner) Run() ExitCode {
 	if in.msg == nil {
 		return r.exitFromErr(in.err)
 	}
+	if !r.generationOK(in.msg) {
+		return r.fail(ErrGeneration, ExitProtocol)
+	}
 	switch in.msg.Type {
 	case protocol.TypeStop:
 		state.Stop()
@@ -194,9 +209,6 @@ func (r *Runner) Run() ExitCode {
 		// `renew` before `authorize` is refused: it would extend a window that
 		// was never opened.
 		return r.fail(ErrProtocol, ExitProtocol)
-	}
-	if !r.generationOK(in.msg) {
-		return r.fail(ErrGeneration, ExitProtocol)
 	}
 	if err := state.Authorize(in.msg.DeadlineMillis, r.gate); err != nil {
 		return r.exitFromState()
@@ -228,6 +240,12 @@ func (r *Runner) Run() ExitCode {
 func (r *Runner) relay() ExitCode {
 	serveResult := make(chan error, 1)
 	go func() { serveResult <- r.engine.Serve() }()
+	if r.receive != nil {
+		defer func() {
+			r.stopEngine()
+			<-serveResult
+		}()
+	}
 
 	ticker := time.NewTicker(WatchdogInterval)
 	defer ticker.Stop()
@@ -238,6 +256,7 @@ func (r *Runner) relay() ExitCode {
 			return r.exitFromErr(ErrParentGone)
 
 		case err := <-serveResult:
+			close(serveResult) // worker has returned; the embedded join must not wait again
 			if err != nil {
 				return r.fail(ErrEngine, ExitEngine)
 			}
@@ -372,7 +391,11 @@ func (r *Runner) await(op func() error, budget time.Duration, authorized bool, o
 // return. The process exits right after, so a slow library cannot leak a live
 // socket past it.
 func (r *Runner) teardown(done <-chan error) {
-	_ = r.engine.Close()
+	r.stopEngine()
+	if r.receive != nil {
+		<-done
+		return
+	}
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
@@ -391,16 +414,27 @@ func (r *Runner) startPump() {
 	quit := make(chan struct{})
 	r.incoming = ch
 	r.quit = quit
+	r.pumpDone = make(chan struct{})
 
 	go func() {
+		defer close(r.pumpDone)
 		defer close(ch)
 		for {
-			payload, err := readFrame(r.link)
+			var payload []byte
+			var err error
+			if r.receive != nil {
+				payload, err = r.receive()
+			} else {
+				payload, err = readFrame(r.link)
+			}
 			if err != nil {
 				deliver(quit, ch, input{err: err})
 				return
 			}
 			msg, err := protocol.Parse(payload)
+			if r.receive != nil {
+				clear(payload)
+			}
 			if err != nil {
 				// A schema violation is terminal; never resynchronise.
 				deliver(quit, ch, input{err: ErrProtocol})
@@ -459,6 +493,9 @@ func (r *Runner) send(msg *protocol.Msg) bool {
 	payload, err := protocol.Encode(msg)
 	if err != nil {
 		return false
+	}
+	if r.emit != nil {
+		return r.emit(payload) == nil
 	}
 	return r.ctl.Send(payload) == nil
 }
@@ -572,9 +609,20 @@ func (r *Runner) finish(code ExitCode) ExitCode {
 			close(r.quit)
 		}
 	})
-	if r.engine != nil {
-		_ = r.engine.Close()
+	r.stopEngine()
+	if r.ctl != nil {
+		_ = r.ctl.Close()
 	}
-	_ = r.ctl.Close()
+	if r.receive != nil && r.pumpDone != nil {
+		<-r.pumpDone
+	}
 	return code
+}
+
+func (r *Runner) stopEngine() {
+	r.closeEngine.Do(func() {
+		if r.engine != nil {
+			_ = r.engine.Close()
+		}
+	})
 }

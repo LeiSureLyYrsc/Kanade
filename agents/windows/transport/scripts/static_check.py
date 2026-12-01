@@ -259,7 +259,8 @@ def main() -> int:
 
     by_package: dict[str, list[Path]] = {}
     for path in GO_FILES:
-        by_package.setdefault(package_of(path), []).append(path)
+        key = f"{path.parent.relative_to(ROOT)} ({package_of(path)})"
+        by_package.setdefault(key, []).append(path)
 
     for path in GO_FILES:
         check_bytes(path, failures)
