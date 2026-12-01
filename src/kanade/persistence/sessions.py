@@ -386,6 +386,8 @@ class ConnectionSession(Base):
     lease_until: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     closed_at: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     route_class: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    client_transport: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True), nullable=True)
+    host_transport: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True), nullable=True)
 
     created_at: Mapped[int] = mapped_column(Integer, nullable=False, default=now_seconds)
     offered_until: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -1497,6 +1499,7 @@ def _terminate_session(
         return session
     session.state = state
     session.closed_at = int(now)
+    session.client_transport = session.host_transport = None
     session.closed_reason = reason[:64]
     revoke_session_tickets(db, session.id, now=now)
     db.flush()
@@ -2039,6 +2042,36 @@ def authorize_session_participant(
     )
     _require_active(db, session, now=stamp)
     return session, role
+
+
+def exchange_transport_endpoint(db: Session, *, session_id: str, installation_id: str,
+                                candidate: Optional[dict] = None) -> dict:
+    """Rendezvous only: no dial, activation, ticket issuance or lease extension.
+
+    Authorization, peer identity and writes share the normal grant → installations
+    → session locks. A side may replay its first candidate, never replace it.
+    """
+    row, role, _ = _load_session_action(db, session_id=session_id,
+                                        installation_id=installation_id, now=now_seconds())
+    if expire_if_needed(db, row, now=now_seconds()) or row.state != SESSION_STATE_ACTIVE:
+        raise SessionError("transport_session_inactive", "An accepted live session is required.",
+                           http_status=409, state_changed=row.closed_at is not None)
+    host = role == TICKET_ROLE_HOST
+    mine, theirs = ('host_transport', 'client_transport') if host else ('client_transport', 'host_transport')
+    if candidate is not None:
+        if host != (candidate['host_app_version'] is not None):
+            raise SessionError("transport_role_invalid", "Only the host supplies its native app version.", http_status=422)
+        previous = getattr(row, mine)
+        if previous is not None and previous != candidate:
+            raise SessionError("transport_endpoint_conflict", "Start a new session to change an endpoint.", http_status=409)
+        if previous is None:
+            setattr(row, mine, candidate)
+    peer = getattr(row, theirs)
+    if peer is None:
+        return {"peer": None}
+    other = db.get(Installation, row.client_installation_id if host else row.host_installation_id)
+    return {"peer": {**peer, "installation_id": other.id, "public_key": other.public_key,
+                     "key_version": other.key_version}}
 
 
 def authorize_session_reader(

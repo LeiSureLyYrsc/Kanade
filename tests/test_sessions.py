@@ -279,6 +279,32 @@ def live_session(client: TestClient, alice: Person, open_session) -> Dict[str, s
 # --------------------------------------------------------------------------- #
 
 
+def test_transport_exchange_is_scoped_immutable_and_not_activation(client, db, alice, bob, open_session):
+    sid = open_session['session_id']
+    url = f'/v1/sessions/{sid}/transport-endpoint'
+    c, h = alice.client.headers(), alice.host.headers()
+    host = {'address': '100.90.23.2', 'port': 57420, 'host_app_version': '7.1.431.-1'}
+    endpoint = {'address': '100.90.23.3', 'port': 51453}
+    assert client.post(url, headers=h, json=host).status_code == 409
+    assert _accept(client, alice.host, sid).status_code == 200
+    assert client.get(url, headers=c).json() == {'peer': None}
+    assert client.post(url, headers=h, json=host).json() == {'peer': None}
+    assert client.get(url, headers=bob.client.headers()).status_code == 403
+    for bad in ({**endpoint, 'port': 443}, {**endpoint, 'port': '51453'},
+                {**endpoint, 'address': '127.0.0.1'}, {**endpoint, 'address': '8.8.8.8'},
+                {**endpoint, 'role': 'host'}, host):
+        assert client.post(url, headers=c, json=bad).status_code == 422
+    expected = {**host, 'installation_id': alice.host.id, 'key_version': 1, 'public_key': alice.host.installation.public_key}
+    for _ in range(2):
+        assert client.post(url, headers=c, json=endpoint).json() == {'peer': expected}
+    assert client.post(url, headers=h, json={**host, 'port': 55000}).status_code == 409
+    assert client.get(url, headers=h).json()['peer']['installation_id'] == alice.client.id
+    assert client.delete(f'/v1/sessions/{sid}', headers=c).status_code == 200
+    assert client.get(url, headers=c).status_code == 409
+    row = _session_row(db, sid)
+    assert row.client_transport is None and row.host_transport is None
+
+
 def test_offer_creates_offered_session_with_ttl(
     client: TestClient, db, alice: Person, alice_grant, open_session
 ) -> None:

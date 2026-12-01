@@ -4,6 +4,7 @@ ICE credential and configuration routes live in separate modules.
 
 from __future__ import annotations
 
+from ipaddress import IPv4Address, IPv4Network
 from typing import Annotated, Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
@@ -63,6 +64,36 @@ class SessionTicketRequest(BaseModel):
     #: Reserved: tickets are always minted for the authenticated installation,
     #: never for an arbitrary id supplied by the caller.
     purpose: Optional[str] = Field(default=None, max_length=32)
+
+
+_DIRECT_NETWORKS = tuple(map(IPv4Network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10')))
+
+
+class TransportEndpoint(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+
+    address: str = Field(min_length=7, max_length=15)
+    port: int = Field(ge=49152, le=65535)
+    # Sunshine advertises 7.1.431.-1 on the native /serverinfo endpoint.
+    host_app_version: str | None = Field(default=None, max_length=32, pattern=r'^[0-9]+(\.-?[0-9]+){0,4}$')
+
+    @field_validator('address')
+    @classmethod
+    def private_unicast(cls, value: str) -> str:
+        ip = IPv4Address(value)
+        if str(ip) != value or not any(ip in net and ip not in (net.network_address, net.broadcast_address) for net in _DIRECT_NETWORKS):
+            raise ValueError('Expected a canonical private LAN or overlay IPv4 address')
+        return value
+
+
+class PeerTransportEndpoint(TransportEndpoint):
+    installation_id: str
+    public_key: str
+    key_version: int
+
+
+class TransportExchange(BaseModel):
+    peer: PeerTransportEndpoint | None
 
 
 class SessionActivationRequest(BaseModel):
@@ -292,6 +323,20 @@ def accept(
         "ticket_expires_at": int(ticket.expires_at),
         "server_time": sessions_repo.now_seconds(),
     }
+
+
+@router.get('/sessions/{session_id}/transport-endpoint', response_model=TransportExchange)
+def read_transport_endpoint(device: Annotated[Any, Depends(current_device)], db: Annotated[Session, Depends(get_db)],
+                            session_id: str = Path(min_length=1, max_length=36)):
+    return _run(db, sessions_repo.exchange_transport_endpoint, session_id=session_id,
+                installation_id=_installation_id(device))
+
+
+@router.post('/sessions/{session_id}/transport-endpoint', response_model=TransportExchange)
+def publish_transport_endpoint(payload: TransportEndpoint, device: Annotated[Any, Depends(current_device)],
+                               db: Annotated[Session, Depends(get_db)], session_id: str = Path(min_length=1, max_length=36)):
+    return _run(db, sessions_repo.exchange_transport_endpoint, session_id=session_id,
+                installation_id=_installation_id(device), candidate=payload.model_dump())
 
 
 @router.post("/sessions/{session_id}/tickets")

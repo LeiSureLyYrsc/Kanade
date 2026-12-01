@@ -1746,6 +1746,57 @@
         "title": "PairRequestOut",
         "type": "object"
       },
+      "PeerTransportEndpoint": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "maxLength": 15,
+            "minLength": 7,
+            "title": "Address",
+            "type": "string"
+          },
+          "host_app_version": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "pattern": "^[0-9]+(\\.-?[0-9]+){0,4}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host App Version"
+          },
+          "installation_id": {
+            "title": "Installation Id",
+            "type": "string"
+          },
+          "key_version": {
+            "title": "Key Version",
+            "type": "integer"
+          },
+          "port": {
+            "maximum": 65535.0,
+            "minimum": 49152.0,
+            "title": "Port",
+            "type": "integer"
+          },
+          "public_key": {
+            "title": "Public Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "port",
+          "installation_id",
+          "public_key",
+          "key_version"
+        ],
+        "title": "PeerTransportEndpoint",
+        "type": "object"
+      },
       "Pending": {
         "properties": {
           "status": {
@@ -1979,6 +2030,61 @@
           "user"
         ],
         "title": "TokenPair",
+        "type": "object"
+      },
+      "TransportEndpoint": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "maxLength": 15,
+            "minLength": 7,
+            "title": "Address",
+            "type": "string"
+          },
+          "host_app_version": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "pattern": "^[0-9]+(\\.-?[0-9]+){0,4}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host App Version"
+          },
+          "port": {
+            "maximum": 65535.0,
+            "minimum": 49152.0,
+            "title": "Port",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "address",
+          "port"
+        ],
+        "title": "TransportEndpoint",
+        "type": "object"
+      },
+      "TransportExchange": {
+        "properties": {
+          "peer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PeerTransportEndpoint"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "peer"
+        ],
+        "title": "TransportExchange",
         "type": "object"
       },
       "UserOut": {
@@ -5517,6 +5623,144 @@
           }
         ],
         "summary": "Mint Ticket",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/v1/sessions/{session_id}/transport-endpoint": {
+      "get": {
+        "operationId": "read_transport_endpoint_v1_sessions__session_id__transport_endpoint_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportExchange"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Transport Endpoint",
+        "tags": [
+          "sessions"
+        ]
+      },
+      "post": {
+        "operationId": "publish_transport_endpoint_v1_sessions__session_id__transport_endpoint_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransportEndpoint"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportExchange"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Publish Transport Endpoint",
         "tags": [
           "sessions"
         ]
